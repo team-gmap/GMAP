@@ -1,3 +1,4 @@
+# Ignore files for Claude AI
 CLAUDE.md
-
+.claude/*
 docs/*
