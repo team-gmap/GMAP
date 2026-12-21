@@ -88,12 +88,25 @@ resource "aws_cognito_user_pool_client" "app" {
 
   generate_secret = false
 
-  # 账号密码登录走 AdminInitiateAuth，必须带 AWS 凭证，光有 client ID 登录不了（smoke test 用它）。
-  # 有了客户端再加它要用的登录方式。token 有效期用默认值：ID / access 1 小时，refresh 30 天。
-  # Password sign-in goes through AdminInitiateAuth, which needs AWS credentials, so the client ID alone cannot
-  # sign in (the smoke test uses it). Add the app's own flow when a client exists. Token lifetimes are the
-  # defaults: ID / access 1 hour, refresh 30 days.
-  explicit_auth_flows = ["ALLOW_ADMIN_USER_PASSWORD_AUTH", "ALLOW_REFRESH_TOKEN_AUTH"]
+  # 两种账号密码登录都开：
+  # - ADMIN_USER_PASSWORD_AUTH 走 AdminInitiateAuth，必须带 AWS 凭证；
+  # - USER_PASSWORD_AUTH 走 InitiateAuth，有 client ID、邮箱和密码就能登录（命令行、Postman 都行），
+  #   密码经 HTTPS 直接发给 Cognito。
+  # 现在只有管理员能建账号，池里只有 smoke test 一个账号（24 位随机密码），所以风险小。官方给自建客户端推荐 SRP
+  # （不在网络上传密码）：做客户端时加上它，再决定要不要去掉 USER_PASSWORD_AUTH。
+  # token 有效期用默认值：ID / access 1 小时，refresh 30 天。
+  # Both password sign-ins are on:
+  # - ADMIN_USER_PASSWORD_AUTH goes through AdminInitiateAuth and needs AWS credentials;
+  # - USER_PASSWORD_AUTH goes through InitiateAuth: the client ID, email and password are enough (CLI or
+  #   Postman), and the password is sent to Cognito over HTTPS.
+  # Only admins create users and the pool holds just the smoke test user (24-character random password), so the
+  # risk is low. AWS recommends SRP for custom apps (no password on the wire): add it when a client exists, then
+  # decide whether to drop USER_PASSWORD_AUTH. Token lifetimes are the defaults: ID / access 1 hour, refresh 30 days.
+  explicit_auth_flows = [
+    "ALLOW_ADMIN_USER_PASSWORD_AUTH",
+    "ALLOW_USER_PASSWORD_AUTH",
+    "ALLOW_REFRESH_TOKEN_AUTH",
+  ]
 
   # 登录失败时不透露这个邮箱有没有账号。
   # Sign-in errors do not reveal whether an email has an account.
