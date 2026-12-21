@@ -18,11 +18,16 @@ A plain (non-durable) Lambda. It opens a run and answers at once; it never calls
 6. 返回 202 和 run_id。
    Answer 202 with the run_id.
 
-错误响应用 RFC 9457 Problem Details（和 steaL 一样）。
-Errors are RFC 9457 Problem Details (as in steaL).
+错误响应用 RFC 9457 Problem Details，加扩展字段 code（给程序判断，全大写加下划线，和 API Gateway 自己的错误一致）：
+Errors are RFC 9457 Problem Details plus an extension field code (for programs; UPPER_SNAKE like API Gateway's own):
+  400 BAD_REQUEST_BODY     没有 body、不是 JSON、不是 JSON 对象 / missing, not JSON, or not a JSON object
+  400 INVALID_PROMPT       prompt 不是字符串、是空白、超长 / not a string, blank, or too long
+  500 AGENT_START_FAILED   调用 agent 失败 / the agent could not be started
+  429 QUOTA_EXCEEDED       （以后 / later）
 """
 
 import json
+import logging
 import os
 import uuid
 from datetime import datetime, timezone
@@ -34,6 +39,7 @@ import boto3
 dynamodb = boto3.resource("dynamodb")
 table = dynamodb.Table(os.environ["TABLE_NAME"])
 lambda_client = boto3.client("lambda")
+logger = logging.getLogger(__name__)
 
 # agent 的 live 别名 ARN：Durable 函数必须带版本号或别名才能调。
 # The agent's live alias ARN: a durable function must be invoked with a version or alias.
@@ -49,26 +55,27 @@ def handler(event, context):
     # 2. 检查请求 / Validate the request
     body_text = event.get("body")
     if body_text is None:
-        return problem_response(400, "Bad Request", "The request body is required.")
+        return problem_response(400, "Bad Request", "BAD_REQUEST_BODY", "The request body is required.")
 
     try:
         body = json.loads(body_text)
     except json.JSONDecodeError:
-        return problem_response(400, "Bad Request", "The request body must be JSON.")
+        return problem_response(400, "Bad Request", "BAD_REQUEST_BODY", "The request body must be JSON.")
 
     if not isinstance(body, dict):
-        return problem_response(400, "Bad Request", "The request body must be a JSON object.")
+        detail = "The request body must be a JSON object."
+        return problem_response(400, "Bad Request", "BAD_REQUEST_BODY", detail)
 
     prompt = body.get("prompt")
     if not isinstance(prompt, str):
-        return problem_response(400, "Bad Request", "prompt must be a string.")
+        return problem_response(400, "Bad Request", "INVALID_PROMPT", "prompt must be a string.")
 
     if prompt.strip() == "":
-        return problem_response(400, "Bad Request", "prompt must not be empty.")
+        return problem_response(400, "Bad Request", "INVALID_PROMPT", "prompt must not be empty.")
 
     if len(prompt) > MAX_PROMPT_CHARS:
         detail = f"prompt must be at most {MAX_PROMPT_CHARS} characters."
-        return problem_response(400, "Bad Request", detail)
+        return problem_response(400, "Bad Request", "INVALID_PROMPT", detail)
 
     # 3. TODO(Yijiang)：检查额度（每天几次、同时几个），超了返回 429。
     # 3. TODO(Yijiang): quota checks (runs per day, concurrent runs) -> 429.
@@ -81,11 +88,15 @@ def handler(event, context):
     try:
         start_agent(user_id, run_id)
     except Exception:
-        # 记录已经建了，但没人会去跑它：标成 failed，客户端就不会一直等。再抛出去，API Gateway 返回 500。
-        # The record exists but nothing will run it: mark it failed so the client does not wait forever,
-        # then re-raise so API Gateway answers 500.
+        # 记录已经建了，但没人会去跑它：标成 failed，客户端就不会一直等。
+        # 完整错误写进日志；自己返回 500，不把异常抛给 API Gateway（那样会变成它自己的 {"message": ...} 格式）。
+        # The record exists but nothing will run it: mark it failed so the client does not wait forever.
+        # Log the full error and answer 500 ourselves rather than raising, which would turn into API Gateway's
+        # own {"message": ...} format.
+        logger.exception("Could not start the agent for run %s", run_id)
         mark_run_failed(user_id, run_id, "Could not start the agent.")
-        raise
+        detail = "The run was created but the agent could not be started."
+        return problem_response(500, "Internal Server Error", "AGENT_START_FAILED", detail)
 
     # 6. 马上回复 / Answer at once
     return json_response(202, {"run_id": run_id, "status": "running"})
@@ -143,11 +154,12 @@ def json_response(status, payload):
     return {"statusCode": status, "headers": headers, "body": body}
 
 
-def problem_response(status, title, detail):
-    """生成 RFC 9457 Problem Details 错误响应（和 steaL 一样）。
-    Builds an RFC 9457 Problem Details error response (as in steaL).
+def problem_response(status, title, code, detail):
+    """生成 RFC 9457 Problem Details 错误响应，加扩展字段 code（和 API Gateway 的错误响应同一格式）。
+    Builds an RFC 9457 Problem Details error response with the extension field code (same shape as API
+    Gateway's own error responses).
     """
-    payload = {"type": "about:blank", "title": title, "status": status, "detail": detail}
+    payload = {"type": "about:blank", "title": title, "status": status, "detail": detail, "code": code}
     body = json.dumps(payload, ensure_ascii=False)
     headers = {"Content-Type": "application/problem+json"}
     return {"statusCode": status, "headers": headers, "body": body}

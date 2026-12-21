@@ -148,18 +148,18 @@ def test_prompt_exactly_at_limit_is_accepted(start_run):
 
 
 BAD_BODIES = [
-    pytest.param(None, id="no-body"),
-    pytest.param("not json", id="not-json"),
-    pytest.param("[]", id="not-an-object"),
-    pytest.param("{}", id="no-prompt"),
-    pytest.param(json.dumps({"prompt": 123}), id="prompt-not-a-string"),
-    pytest.param(json.dumps({"prompt": "   \n"}), id="prompt-blank"),
-    pytest.param(json.dumps({"prompt": "a" * (MAX_PROMPT_CHARS + 1)}), id="prompt-too-long"),
+    pytest.param(None, "BAD_REQUEST_BODY", id="no-body"),
+    pytest.param("not json", "BAD_REQUEST_BODY", id="not-json"),
+    pytest.param("[]", "BAD_REQUEST_BODY", id="not-an-object"),
+    pytest.param("{}", "INVALID_PROMPT", id="no-prompt"),
+    pytest.param(json.dumps({"prompt": 123}), "INVALID_PROMPT", id="prompt-not-a-string"),
+    pytest.param(json.dumps({"prompt": "   \n"}), "INVALID_PROMPT", id="prompt-blank"),
+    pytest.param(json.dumps({"prompt": "a" * (MAX_PROMPT_CHARS + 1)}), "INVALID_PROMPT", id="prompt-too-long"),
 ]
 
 
-@pytest.mark.parametrize("body", BAD_BODIES)
-def test_bad_request_returns_400_problem(start_run, body):
+@pytest.mark.parametrize(("body", "expected_code"), BAD_BODIES)
+def test_bad_request_returns_400_problem(start_run, body, expected_code):
     app, table, fake_lambda = start_run
     event = make_event(body)
 
@@ -171,6 +171,7 @@ def test_bad_request_returns_400_problem(start_run, body):
     assert problem["type"] == "about:blank"
     assert problem["title"] == "Bad Request"
     assert problem["status"] == 400
+    assert problem["code"] == expected_code
     assert problem["detail"] != ""
 
     assert all_items(table) == []
@@ -197,13 +198,22 @@ def test_user_id_in_body_is_ignored(start_run):
 # ---------- 启动 agent 失败 / The agent cannot be started ----------
 
 
-def test_agent_start_failure_marks_run_failed(start_run):
+def test_agent_start_failure_returns_500_and_marks_run_failed(start_run):
     app, table, fake_lambda = start_run
     fake_lambda.error_to_raise = RuntimeError("invoke failed")
     event = make_event(json.dumps({"prompt": "你好"}))
 
-    with pytest.raises(RuntimeError):
-        app.handler(event, None)
+    # 自己返回 500 Problem Details，不把异常抛出去。
+    # Answers a 500 Problem Details itself instead of raising.
+    response = app.handler(event, None)
+
+    assert response["statusCode"] == 500
+    assert response["headers"]["Content-Type"] == "application/problem+json"
+    problem = json.loads(response["body"])
+    assert problem["type"] == "about:blank"
+    assert problem["title"] == "Internal Server Error"
+    assert problem["status"] == 500
+    assert problem["code"] == "AGENT_START_FAILED"
 
     items = all_items(table)
     assert len(items) == 1
