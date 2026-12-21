@@ -1,3 +1,15 @@
+output "api_url" {
+  description = "REST API stage 的地址，所有接口都在它下面（如 <api_url>/v1/runs）/ Base URL of the REST API stage; every endpoint sits under it (e.g. <api_url>/v1/runs)."
+  value       = aws_api_gateway_stage.api.invoke_url
+}
+
+output "runs_url" {
+  description = "POST /v1/runs 的完整地址，测试时直接用 / Full URL of POST /v1/runs, ready for tests."
+  # trimsuffix：不管 invoke_url 末尾有没有 /，都不会拼出 //。
+  # trimsuffix: no double slash whether or not invoke_url ends with /.
+  value = "${trimsuffix(aws_api_gateway_stage.api.invoke_url, "/")}/v1/runs"
+}
+
 output "smoke_test_password" {
   description = "smoke test 账号的密码，用 terraform output -raw smoke_test_password 取 / Smoke test user's password; read with terraform output -raw smoke_test_password."
   value       = random_password.smoke_test.result

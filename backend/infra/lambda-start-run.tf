@@ -93,3 +93,47 @@ resource "aws_lambda_function" "start_run" {
     aws_iam_role_policy_attachment.start_run_logs,
   ]
 }
+
+# ---------- 接口：POST /v1/runs / Endpoint: POST /v1/runs ----------
+#
+# 加接口时要把下面的 resource、method、integration 加进 api-gateway-rest.tf 的 deployment triggers。
+# Add the resource, method and integration below to the deployment triggers in api-gateway-rest.tf.
+
+resource "aws_api_gateway_resource" "runs" {
+  rest_api_id = aws_api_gateway_rest_api.api.id
+  parent_id   = aws_api_gateway_resource.v1.id
+  path_part   = "runs"
+}
+
+# 要登录：API Gateway 先用 Cognito 授权器检查 ID token，不通过直接 401，不调用 Lambda。
+# Sign-in required: the Cognito authorizer checks the ID token first; on failure it answers 401 without the Lambda.
+resource "aws_api_gateway_method" "runs_post" {
+  rest_api_id   = aws_api_gateway_rest_api.api.id
+  resource_id   = aws_api_gateway_resource.runs.id
+  http_method   = "POST"
+  authorization = "COGNITO_USER_POOLS"
+  authorizer_id = aws_api_gateway_authorizer.cognito.id
+}
+
+# Lambda proxy：整个请求原样交给启动 Lambda，它返回的 statusCode / headers / body 原样回给客户端。
+# 调 Lambda 本身永远是 POST，和接口的方法无关。
+# Lambda proxy: the whole request goes to the start Lambda as is, and its statusCode / headers / body go back
+# as is. Invoking a Lambda is always POST, whatever the endpoint's method.
+resource "aws_api_gateway_integration" "runs_post" {
+  rest_api_id             = aws_api_gateway_rest_api.api.id
+  resource_id             = aws_api_gateway_resource.runs.id
+  http_method             = aws_api_gateway_method.runs_post.http_method
+  type                    = "AWS_PROXY"
+  integration_http_method = "POST"
+  uri                     = aws_lambda_function.start_run.invoke_arn
+}
+
+# 只允许这个 API 的 POST /v1/runs 调用启动 Lambda（任何 stage）。
+# Only this API's POST /v1/runs may invoke the start Lambda (any stage).
+resource "aws_lambda_permission" "api_start_run" {
+  statement_id  = "AllowApiGatewayPostRuns"
+  action        = "lambda:InvokeFunction"
+  function_name = aws_lambda_function.start_run.function_name
+  principal     = "apigateway.amazonaws.com"
+  source_arn    = "${aws_api_gateway_rest_api.api.execution_arn}/*/POST/v1/runs"
+}

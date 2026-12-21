@@ -95,10 +95,13 @@ resource "aws_api_gateway_gateway_response" "fallback" {
 # ---------- 部署 / Deployment ----------
 
 # 路由或错误响应有改动，就要新建一次 deployment，stage 才会用上。加接口时，把它的 resource、method、
-# integration 加进下面的列表（第 6c 步会加 POST /v1/runs）。这个文件本身的改动也算（和 A2 一样用 filesha1）。
+# integration 整个资源（不只是 .id，这样改了任何设置都会重新部署）加进下面的列表。
+# 这个文件本身的改动也算（和 A2 一样用 filesha1），所以这里的错误响应只列 id 就够。
+# 列表里的资源也让 deployment 排在它们之后建：API 里没有方法时，deployment 会失败。
 # A route or error response change needs a new deployment before the stage serves it. When adding an endpoint,
-# add its resource, method and integration to the list below (step 6c adds POST /v1/runs). Any change to this
-# file counts too (filesha1, as in A2).
+# add its whole resource, method and integration (not just .id, so any setting change redeploys) to the list
+# below. Any change to this file counts too (filesha1, as in A2), so the error responses here only need ids.
+# The list also makes the deployment wait for those resources: a deployment fails while the API has no methods.
 resource "aws_api_gateway_deployment" "api" {
   rest_api_id = aws_api_gateway_rest_api.api.id
 
@@ -109,6 +112,11 @@ resource "aws_api_gateway_deployment" "api" {
       aws_api_gateway_resource.v1.id,
       [for response in aws_api_gateway_gateway_response.known : response.id],
       [for response in aws_api_gateway_gateway_response.fallback : response.id],
+
+      # POST /v1/runs（lambda-start-run.tf）
+      aws_api_gateway_resource.runs,
+      aws_api_gateway_method.runs_post,
+      aws_api_gateway_integration.runs_post,
     ]))
   }
 
