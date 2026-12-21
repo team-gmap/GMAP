@@ -5,3 +5,19 @@ docs/*
 
 # Local handoff notes, not pushed
 local_docs/
+
+# Terraform: providers and modules downloaded by init, state (lives in S3), variable files that may hold secrets,
+# saved plans, and the Lambda zips built by archive_file. .terraform.lock.hcl IS committed.
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+*.tfplan
+crash.log
+backend/infra/build/
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
