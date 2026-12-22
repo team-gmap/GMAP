@@ -108,7 +108,7 @@ References: [How Claude Code works](https://code.claude.com/docs/en/how-claude-c
 
 ## Multi-turn conversations and queueing (design only, no code yet)
 
-> How messages are stored, and that new messages are queued, is decided. Yijiang and David settle the items under "To be settled" together before writing code.
+> How messages are stored, that new messages are queued, and who opens the next run are decided. The five items in the last part are recommendations, **waiting for David to confirm** before any code is written.
 
 ### How a conversation is stored
 
@@ -143,25 +143,56 @@ agent
         send messages to the model
         the model wants a tool    → run it, add the reply and the result to messages, go again
         the model gives an answer → write the result, this run ends
-    messages still pending at the end → open a new run for them
+    messages still pending at the end → notify the start Lambda, which opens a new run
 ```
 
 The code has to guarantee the following:
 
 - **Two messages at the same time start only one agent**: claim `active_run_id` with a conditional write. The message that loses is queued.
-- **A message that arrives just as the agent finishes is not lost**: checking that nothing is pending and clearing `active_run_id` happen in the same conditional write. If it fails, messages are waiting, so `active_run_id` is switched to a new run and that run is started. In turn, when the start Lambda queues a message it checks that the run is still in progress, and opens a new run if it has ended.
+- **A message that arrives just as the agent finishes is not lost**: checking that nothing is pending and clearing `active_run_id` happen in the same conditional write. If it fails, messages are waiting, so a new run is opened and `active_run_id` is switched to it. In turn, when the start Lambda queues a message it checks that the run is still in progress, and opens a new run if it has ended.
 - **`active_run_id` is also cleared when the agent fails to start, raises an error or times out.** Otherwise the conversation keeps queueing messages that nobody handles.
 - **Pending messages do not go straight into `MSG#`**: the Claude API requires tool results to come [right after the tool calls](https://platform.claude.com/docs/en/agents-and-tools/tool-use/handle-tool-calls), with no other message in between. So they are saved separately first, and the agent places them after the tool results. The exact placement differs between Claude models; see the [official guide](https://platform.claude.com/docs/en/build-with-claude/mid-conversation-system-messages#placement-after-tool-results).
 - **The step that takes pending messages may run again.** A rerun must neither lose nor repeat a message.
 
-### To be settled
+### Messages still queued when a run ends: the start Lambda opens the new run
 
-- **Who opens the new run** when messages are still queued as a run ends. Suggestion: in its last step the agent creates the run record and asynchronously invokes its own `live` alias, which means its role needs permission to invoke itself. The alternative is to leave it to the start Lambda.
-- **Who writes which messages.** Suggestion: the start Lambda writes only pending messages, and the agent writes everything under `MSG#`, so order and numbering cannot conflict.
-- **The format of stored `messages`**: several model providers are supported, so either one common format or each provider's own.
-- **The API change.** Suggestion: `POST /v1/runs` takes an optional `conversation_id`. Without it a new conversation starts; one that is not the caller's gives a 404. A queued message gets the `run_id` of the run in progress.
-- **Who clears `active_run_id` when the agent times out or is killed**: the agent's own code can no longer run at that point.
-- **What happens to queued messages when the run fails, or while it waits for an approval.**
+The agent does not open it, it only sends a notice. That way the code that creates the run record and starts the agent exists once, and every run is opened by the start Lambda:
+
+```
+agent          has written the result and finds messages still pending
+                 → invokes the start Lambda asynchronously: which user, which conversation, which run just ended
+start Lambda   creates the new run record, switches active_run_id to the new run → starts the agent
+new agent      takes the pending messages and starts working
+```
+
+Three things to keep in mind:
+
+- **The start Lambda has to accept a second kind of input**: user requests come through the API with a token. This internal notice has no token and is handled separately; its `user_id` is the one the agent was started with. The agent's role also needs permission to invoke the start Lambda.
+- **The same notice may be delivered twice but must open only one new run**: `active_run_id` is replaced only while it still holds the run that just ended.
+- **AWS stops invocation loops**: when two Lambdas invoke each other, the chain is [stopped after about 16 invocations](https://docs.aws.amazon.com/lambda/latest/dg/invocation-recursion.html). All pending messages are taken at once, so normal use should rarely get there, but the limit exists.
+
+### Recommendations (waiting for David to confirm)
+
+**1. Who writes which messages**: the start Lambda writes only pending messages, including the first one; the agent writes everything under `MSG#`. With a single writer, order and numbering cannot conflict.
+
+**2. The format of stored messages**: every message has the same common fields (`role`, `provider`, `model`, time). User messages and tool results use our own format. **Model replies are stored exactly as received**, and the model adapter layer converts them when the provider changes. The reason is that the Claude API requires the turn's thinking blocks to be [sent back unchanged](https://platform.claude.com/docs/en/build-with-claude/thinking/reference/blocks#send-thinking-blocks-back) with tool results; changing them causes an error. The other providers' requirements have not been checked yet.
+
+**3. The API change**: `POST /v1/runs` takes an optional `conversation_id`.
+
+- Without it a new conversation starts; one that is not the caller's gives a 404.
+- The answer is 202 with `run_id`, `conversation_id` and `status` (`running` or `queued`). When queued, `run_id` is the run in progress.
+- A queued message may be answered by the next run, so the client should follow the conversation, not only the returned `run_id`.
+
+**4. Who cleans up when the agent times out or is killed**: for errors the agent can catch, it marks the run `failed` and releases the conversation itself. When it has no chance to, a dead-letter queue (SQS) triggers a small new Lambda that does the same.
+
+- [AWS recommends](https://docs.aws.amazon.com/lambda/latest/dg/durable-best-practices.html) always attaching a dead-letter queue when invoking durable functions asynchronously. When an execution fails, times out or is stopped, the original payload is sent there, which is exactly `user_id` and `run_id`.
+- Lambda [does not retry](https://docs.aws.amazon.com/lambda/latest/dg/durable-execution-sdk-retries.html) a failed durable execution. Retries have to be configured on the steps.
+
+**5. Queued messages when a run fails or waits for an approval**:
+
+- **Failure**: open a new run for them. If the failed run had not taken any message, only release the conversation and wait for the user's next message, so it cannot keep failing and restarting.
+- **Missing tool results after a failure**: if the conversation ends with a tool call that has no result, the next run first adds an error result for it, or the Claude API returns an error.
+- **Waiting for an approval**: messages stay queued until the user approves or rejects. The approve and reject endpoints can take a short note, such as "don't send it, make it tomorrow".
 
 References: [sending messages while Claude works](https://code.claude.com/docs/en/interactive-mode), [how Claude Code works](https://code.claude.com/docs/en/how-claude-code-works).
 
@@ -174,7 +205,7 @@ Suggested order:
 3. WebSocket: push output to the client while it is generated.
 4. Approvals, and interrupting a run in progress (like Esc in Claude Code).
 
-Quota checks (runs per user per day, concurrent runs) come later. For now the API rate limit and admin-only account creation stand in for them.
+Quota checks (runs per user per day, concurrent runs) are not planned for now and will be considered when they are needed. Until then the API rate limit and admin-only account creation stand in for them.
 
 ## Writing the real agent
 
