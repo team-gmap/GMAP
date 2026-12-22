@@ -221,3 +221,45 @@ def test_agent_start_failure_returns_500_and_marks_run_failed(start_run):
     assert item["status"] == "failed"
     assert item["error"] == "Could not start the agent."
     assert item["prompt"] == "你好"
+
+
+# ---------- 写 run 记录失败 / The run record cannot be written ----------
+
+
+def test_run_create_failure_returns_500_and_does_not_start_agent(start_run):
+    app, table, fake_lambda = start_run
+    # 删掉表，put_item 就会真的报错。
+    # With the table gone, put_item fails for real.
+    table.delete()
+    event = make_event(json.dumps({"prompt": "你好"}))
+
+    response = app.handler(event, None)
+
+    assert response["statusCode"] == 500
+    assert response["headers"]["Content-Type"] == "application/problem+json"
+    problem = json.loads(response["body"])
+    assert problem["type"] == "about:blank"
+    assert problem["title"] == "Internal Server Error"
+    assert problem["status"] == 500
+    assert problem["code"] == "RUN_CREATE_FAILED"
+
+    assert fake_lambda.invoke_calls == []
+
+
+def test_mark_failed_error_still_returns_500_problem(start_run, monkeypatch):
+    app, table, fake_lambda = start_run
+
+    # 记录建好之后，调 agent 时表没了：标 failed 也会失败。
+    # The table vanishes while the agent is being started, so marking the run failed fails too.
+    def delete_table_and_fail(**kwargs):
+        table.delete()
+        raise RuntimeError("invoke failed")
+
+    monkeypatch.setattr(fake_lambda, "invoke", delete_table_and_fail)
+    event = make_event(json.dumps({"prompt": "你好"}))
+
+    response = app.handler(event, None)
+
+    assert response["statusCode"] == 500
+    problem = json.loads(response["body"])
+    assert problem["code"] == "AGENT_START_FAILED"

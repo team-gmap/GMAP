@@ -22,6 +22,7 @@ A plain (non-durable) Lambda. It opens a run and answers at once; it never calls
 Errors are RFC 9457 Problem Details plus an extension field code (for programs; UPPER_SNAKE like API Gateway's own):
   400 BAD_REQUEST_BODY     没有 body、不是 JSON、不是 JSON 对象 / missing, not JSON, or not a JSON object
   400 INVALID_PROMPT       prompt 不是字符串、是空白、超长 / not a string, blank, or too long
+  500 RUN_CREATE_FAILED    写 run 记录失败 / the run record could not be written
   500 AGENT_START_FAILED   调用 agent 失败 / the agent could not be started
   429 QUOTA_EXCEEDED       （以后 / later）
 """
@@ -82,7 +83,14 @@ def handler(event, context):
 
     # 4. 建 run 记录 / Write the run record
     run_id = f"r-{uuid.uuid4()}"
-    create_run(user_id, run_id, prompt)
+    try:
+        create_run(user_id, run_id, prompt)
+    except Exception:
+        # 没有记录就不启动 agent。完整错误写进日志，自己返回 500，保持统一的错误格式。
+        # Without a record the agent is not started. Log the full error and answer 500 in the shared error format.
+        logger.exception("Could not create run %s", run_id)
+        detail = "The run could not be created."
+        return problem_response(500, "Internal Server Error", "RUN_CREATE_FAILED", detail)
 
     # 5. 异步启动 agent / Start the agent asynchronously
     try:
@@ -140,12 +148,18 @@ def start_agent(user_id, run_id):
 
 def mark_run_failed(user_id, run_id, error):
     now = datetime.now(timezone.utc).isoformat()
-    table.update_item(
-        Key=run_key(user_id, run_id),
-        UpdateExpression="SET #status = :status, #error = :error, updated_at = :now",
-        ExpressionAttributeNames={"#status": "status", "#error": "error"},
-        ExpressionAttributeValues={":status": "failed", ":error": error, ":now": now},
-    )
+    try:
+        table.update_item(
+            Key=run_key(user_id, run_id),
+            UpdateExpression="SET #status = :status, #error = :error, updated_at = :now",
+            ExpressionAttributeNames={"#status": "status", "#error": "error"},
+            ExpressionAttributeValues={":status": "failed", ":error": error, ":now": now},
+        )
+    except Exception:
+        # 标不上也不抛：客户端仍要收到统一格式的 500。记录会停在 running，靠这条日志发现。
+        # Do not raise: the client must still get the 500 in the shared format. The record stays "running";
+        # this log line is how to find it.
+        logger.exception("Could not mark run %s as failed", run_id)
 
 
 def json_response(status, payload):
