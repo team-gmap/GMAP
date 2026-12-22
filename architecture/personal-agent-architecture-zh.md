@@ -116,20 +116,26 @@ Webhook 需要逐个服务对接签名校验和订阅管理，放到后面。
 from aws_durable_execution_sdk_python import DurableContext, durable_execution, durable_step
 
 @durable_step
-def call_llm(step_context, run_id, messages):
+def load_run(step_context, user_id, run_id):
+    ...  # 按 USER#<user_id> + RUN#<run_id> 读 run 记录，返回 prompt
+
+@durable_step
+def call_llm(step_context, user_id, messages):
     ...  # 在这里解密用户的 key、调 LLM，只返回模型回复，不返回 key
 
 @durable_step
-def run_tool(step_context, run_id, call):
+def run_tool(step_context, user_id, call):
     ...  # 调 MCP 或内部工具，返回结果（结果太大就存 S3、返回链接）
 
 @durable_execution
 def lambda_handler(event, context: DurableContext):
-    run_id = event["run_id"]          # user_id 由 run 记录决定，见第 6 节
-    messages = [{"role": "user", "content": event["prompt"]}]
+    user_id = event["user_id"]        # 两个值都由启动 Lambda 传入，来自验证过的 sub，可以信任
+    run_id = event["run_id"]
+    run = context.step(load_run(user_id, run_id))              # prompt 从 run 记录里读，不放在调用参数里
+    messages = [{"role": "user", "content": run["prompt"]}]
 
     for turn in range(MAX_TURNS):                              # 硬上限之一
-        reply = context.step(call_llm(run_id, messages))       # 重放时直接返回存档，不会再调 LLM
+        reply = context.step(call_llm(user_id, messages))      # 重放时直接返回存档，不会再调 LLM
         messages.append(reply["message"])
         if not reply["tool_calls"]:
             return reply
@@ -137,19 +143,19 @@ def lambda_handler(event, context: DurableContext):
         for call in reply["tool_calls"]:
             if call["irreversible"]:
                 cb = context.create_callback(name=f"approve-{call['id']}")   # 名字固定，重放时才能对上
-                context.step(ask_user(run_id, call, cb.callback_id))         # 推送审批请求，callback_id 存进 run 记录
+                context.step(ask_user(user_id, run_id, call, cb.callback_id))  # 推送审批请求，callback_id 存进 run 记录
                 decision = cb.result()                                       # 在这里挂起，等待期间不计费
                 if decision != "approve":     # 返回格式以 SDK 文档为准
                     messages.append(rejected(call))
                     continue
-            result = context.step(run_tool(run_id, call))
+            result = context.step(run_tool(user_id, call))
             messages.append(tool_result(call, result))
 ```
 
 **审批的完整链路：**
 
 1. agent 执行到不可撤销的操作，创建 callback，把 `callback_id` 存进这次 run 的记录，并推送审批请求到用户手机；
-2. 用户点“批准”，App 调 `POST /runs/{run_id}/approve`；
+2. 用户点“批准”，App 调 `POST /v1/runs/{run_id}/approve`；
 3. 一个普通的审批 Lambda 先按第 6.3、6.4 节检查归属和状态，再从 run 记录里读出 `callback_id`，调用 `SendDurableExecutionCallbackSuccess`；
 4. 挂起的执行被唤醒，从头重放到这里，然后继续往下。
 
@@ -234,7 +240,7 @@ def lambda_handler(event, context: DurableContext):
 | 用户登录 | Cognito user pool | 和 FIT3184 A2 一样 |
 | 普通请求 | API Gateway REST API + Cognito 授权 | 公开产品需要的 WAF、按用户限流、API key 是 REST API 独有的 |
 | 流式回复、进度 | API Gateway WebSocket API | agent 在后台异步运行，用 boto3 的 `apigatewaymanagementapi` 把内容推给客户端 |
-| 主循环 | Lambda Durable Functions（python3.13 / 3.14） | 见第 3 节；由启动 Lambda 异步调用 |
+| 主循环 | Lambda Durable Functions（python3.14） | 见第 3 节；由启动 Lambda 异步调用 |
 | 定时任务 | EventBridge Scheduler | 支持 cron、固定频率、一次性；带重试和死信队列 |
 | 推送通知 | SNS 移动推送（APNs / FCM） | A2 用的是 SNS 发邮件，这里换成移动推送 |
 | 数据 | DynamoDB（按需计费）+ S3 | |

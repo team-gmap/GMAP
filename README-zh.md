@@ -4,7 +4,7 @@
 
 一个跑在云端的个人 AI 助手：**不需要开电脑**，用户填入自己的模型 API key（BYOK），在手机或电脑上发一句话，agent 就在云端通过 MCP 等工具替你处理日常事务，比如生成 Excel、整理信息、按时汇总并推送通知。
 
-> **状态：设计阶段。** 目前只有架构文档，还没有代码。
+> **状态：早期开发。** 后端主干（登录、API、启动 Lambda、agent Lambda、数据库）已经部署并跑通；agent 还是 mock，没有接 LLM。见[后端 README](backend/README-zh.md)。
 
 ## 为什么做这个
 
@@ -30,6 +30,7 @@
 
 | 文档 | 内容 |
 |---|---|
+| [后端 README](backend/README-zh.md) | 环境准备、测试、部署，以及两个 Lambda 之间的约定 |
 | [架构设计](architecture/personal-agent-architecture-zh.md) | 触发流程、agent 循环、工具与审批、AWS 架构、用户隔离、分阶段路线 |
 | [多智能体架构全景](architecture/multi-agent-landscape-zh.md) | Anthropic、OpenAI、Google、xAI 的多智能体方案对比，是本设计的背景资料 |
 | [AWS 架构图](architecture/aws-architecture-zh.png) | Python 版 AWS 架构（[draw.io 源文件](architecture/aws-architecture-zh.drawio)） |

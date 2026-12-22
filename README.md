@@ -4,7 +4,7 @@ English | [中文](README-zh.md)
 
 A personal AI assistant that runs in the cloud. **No computer needs to stay on.** Users bring their own model API key (BYOK), send a request from their phone or computer, and the agent handles everyday tasks in the cloud through MCP and other tools: building spreadsheets, organizing information, or sending a scheduled summary as a push notification.
 
-> **Status: design phase.** There is architecture documentation but no code yet.
+> **Status: early development.** The backend backbone (sign-in, API, start Lambda, agent Lambda, database) is deployed and works end to end. The agent is still a mock and does not call an LLM yet. See the [backend README](backend/README.md).
 
 ## Why
 
@@ -26,10 +26,11 @@ Local agents such as Claude Code need the computer to stay on, because the agent
 
 ## Documents
 
-The documents are currently in Chinese.
+Except for the backend README, the documents are currently in Chinese.
 
 | Document | Contents |
 |---|---|
+| [Backend README](backend/README.md) | Setup, tests, deployment, and the contract between the two Lambdas |
 | [Architecture design](architecture/personal-agent-architecture-zh.md) | Trigger flow, agent loop, tools and approvals, AWS architecture, user isolation, phased roadmap |
 | [Multi-agent landscape](architecture/multi-agent-landscape-zh.md) | How Anthropic, OpenAI, Google and xAI approach multi-agent systems; background for this design |
 | [Trigger flow diagram](architecture/trigger-flow-zh.png) | Three triggers feeding one agent loop ([draw.io source](architecture/trigger-flow-zh.drawio)) |
