@@ -96,8 +96,9 @@ resource "aws_lambda_function" "start_run" {
 
 # ---------- 接口：POST /v1/runs / Endpoint: POST /v1/runs ----------
 #
-# 加接口时要把下面的 resource、method、integration 加进 api-gateway-rest.tf 的 deployment triggers。
-# Add the resource, method and integration below to the deployment triggers in api-gateway-rest.tf.
+# 加接口时，要把所在文件的 filesha1 和下面三个资源的 id 加进 api-gateway-rest.tf 的 deployment triggers。
+# Add this file's filesha1 and the ids of the three resources below to the deployment triggers in
+# api-gateway-rest.tf.
 
 resource "aws_api_gateway_resource" "runs" {
   rest_api_id = aws_api_gateway_rest_api.api.id

@@ -42,13 +42,13 @@ resource "aws_api_gateway_resource" "v1" {
 # 改成和 Lambda 一样的 RFC 9457 Problem Details 加 code，客户端只解析一种格式。
 # 模板里拿不到状态码，所以常见的几种各设一个、写死 status 和 title；其他的走 DEFAULT_4XX / DEFAULT_5XX，
 # body 里没有 status。$context.error.messageString 本身带引号，所以不再加引号。
-# Content-Type 能不能这样改成 application/problem+json，官方文档没说，apply 后实测。
+# Content-Type 用模板的键来设：gatewayresponse.header.Content-Type 实测不生效。
 # These never reach a Lambda (401 signed out, 404 unknown path, 429 throttled, 5xx); their default body is
 # {"message": "..."}. They are turned into the same RFC 9457 Problem Details plus code as the Lambdas return, so
 # clients parse one format. Templates cannot read the status code, so the common types each get one with status
 # and title written out; the rest fall back to DEFAULT_4XX / DEFAULT_5XX without status.
-# $context.error.messageString is already quoted. Whether Content-Type can be overridden this way is not stated
-# in the docs; check after apply.
+# $context.error.messageString is already quoted. The template key sets the Content-Type:
+# gatewayresponse.header.Content-Type had no effect when tested.
 
 locals {
   gateway_error_responses = {
@@ -68,12 +68,8 @@ resource "aws_api_gateway_gateway_response" "known" {
   response_type = each.key
   status_code   = tostring(each.value.status)
 
-  response_parameters = {
-    "gatewayresponse.header.Content-Type" = "'application/problem+json'"
-  }
-
   response_templates = {
-    "application/json" = "{\"type\":\"about:blank\",\"title\":\"${each.value.title}\",\"status\":${each.value.status},\"detail\":$context.error.messageString,\"code\":\"$context.error.responseType\"}"
+    "application/problem+json" = "{\"type\":\"about:blank\",\"title\":\"${each.value.title}\",\"status\":${each.value.status},\"detail\":$context.error.messageString,\"code\":\"$context.error.responseType\"}"
   }
 }
 
@@ -83,25 +79,22 @@ resource "aws_api_gateway_gateway_response" "fallback" {
   rest_api_id   = aws_api_gateway_rest_api.api.id
   response_type = each.key
 
-  response_parameters = {
-    "gatewayresponse.header.Content-Type" = "'application/problem+json'"
-  }
-
   response_templates = {
-    "application/json" = "{\"type\":\"about:blank\",\"title\":$context.error.messageString,\"code\":\"$context.error.responseType\"}"
+    "application/problem+json" = "{\"type\":\"about:blank\",\"title\":$context.error.messageString,\"code\":\"$context.error.responseType\"}"
   }
 }
 
 # ---------- 部署 / Deployment ----------
 
-# 路由或错误响应有改动，就要新建一次 deployment，stage 才会用上。加接口时，把它的 resource、method、
-# integration 整个资源（不只是 .id，这样改了任何设置都会重新部署）加进下面的列表。
-# 这个文件本身的改动也算（和 A2 一样用 filesha1），所以这里的错误响应只列 id 就够。
-# 列表里的资源也让 deployment 排在它们之后建：API 里没有方法时，deployment 会失败。
-# A route or error response change needs a new deployment before the stage serves it. When adding an endpoint,
-# add its whole resource, method and integration (not just .id, so any setting change redeploys) to the list
-# below. Any change to this file counts too (filesha1, as in A2), so the error responses here only need ids.
-# The list also makes the deployment wait for those resources: a deployment fails while the API has no methods.
+# 路由或错误响应有改动，就要新建一次 deployment，stage 才会用上。看的是代码文件变没变（filesha1，和 A2 一样）。
+# 加接口时，在下面加两样：它所在文件的 filesha1；它的 resource、method、integration 的 id。
+# 列 id 是为了让 deployment 排在它们之后建：API 里没有方法时，deployment 会失败。
+# 不要放整个资源：没写的字段刚建好时是 null，下次刷新变成 {}，hash 会自己变，plan 就会多出一次重建。
+# A route or error response change needs a new deployment before the stage serves it. What counts is whether the
+# code files changed (filesha1, as in A2). When adding an endpoint, add two things below: the filesha1 of its
+# file, and the ids of its resource, method and integration. The ids make the deployment wait for them: it fails
+# while the API has no methods. Do not list whole resources: fields left unset are null right after creation and
+# {} after the next refresh, so the hash changes by itself and the plan shows a needless replacement.
 resource "aws_api_gateway_deployment" "api" {
   rest_api_id = aws_api_gateway_rest_api.api.id
 
@@ -113,10 +106,11 @@ resource "aws_api_gateway_deployment" "api" {
       [for response in aws_api_gateway_gateway_response.known : response.id],
       [for response in aws_api_gateway_gateway_response.fallback : response.id],
 
-      # POST /v1/runs（lambda-start-run.tf）
-      aws_api_gateway_resource.runs,
-      aws_api_gateway_method.runs_post,
-      aws_api_gateway_integration.runs_post,
+      # POST /v1/runs
+      filesha1("${path.module}/lambda-start-run.tf"),
+      aws_api_gateway_resource.runs.id,
+      aws_api_gateway_method.runs_post.id,
+      aws_api_gateway_integration.runs_post.id,
     ]))
   }
 
