@@ -175,7 +175,24 @@ Three things to keep in mind:
 
 **1. Who writes which messages**: the start Lambda writes only pending messages, including the first one; the agent writes everything under `MSG#`. With a single writer, order and numbering cannot conflict.
 
-**2. The format of stored messages**: every message has the same common fields (`role`, `provider`, `model`, time). User messages and tool results use our own format. **Model replies are stored exactly as received**, and the model adapter layer converts them when the provider changes. The reason is that the Claude API requires the turn's thinking blocks to be [sent back unchanged](https://platform.claude.com/docs/en/build-with-claude/thinking/reference/blocks#send-thinking-blocks-back) with tool results; changing them causes an error. The other providers' requirements have not been checked yet.
+**2. The format of stored messages**: user messages and tool results use our own format. **Model replies are stored exactly as received**, and the model adapter layer converts them when the provider changes.
+
+| Message | What is stored |
+|---|---|
+| User message | The text; images and files go to S3, with only a reference here |
+| Model reply | Thinking blocks, text, and which tool to call with which arguments, all exactly as received |
+| Tool result | Which call it answers, the content, and whether it failed; large results go to S3, with only a reference here |
+
+Every message also has the same common fields: `role`, `provider`, `model`, `run_id`, time and token usage. API keys and service tokens are never stored here.
+
+**Thinking blocks are stored too**, as they are in Claude Code's session files:
+
+- The useful part is `signature`, which holds the full thinking, encrypted. `thinking` is only a summary for people and is often empty, so **never drop a block because it is empty**. Keep `redacted_thinking` blocks as well.
+- When tool results are returned within a run, the blocks [must be sent back unchanged](https://platform.claude.com/docs/en/build-with-claude/thinking/reference/blocks#send-thinking-blocks-back); changing them causes an error. For later user messages, sending them is recommended; the thinking that is kept is billed as input tokens.
+- Send them to a different Claude model too; the API drops the ones it cannot read. When switching to another provider, the adapter layer removes thinking blocks and keeps only the text and tool records.
+- Do not show them in the UI or write them to logs.
+
+What the other providers require for their own thinking content has not been checked yet.
 
 **3. The API change**: `POST /v1/runs` takes an optional `conversation_id`.
 

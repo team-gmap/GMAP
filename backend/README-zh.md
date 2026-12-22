@@ -174,7 +174,24 @@ agent         写完结果，发现还有待处理的消息
 
 **1. 谁写哪些消息**：启动 Lambda 只写待处理的消息，第一条也一样；`MSG#` 全部由 agent 写。写 `MSG#` 的只有一方，编号和顺序不会冲突。
 
-**2. 消息存成什么格式**：每条都带统一的字段（`role`、`provider`、`model`、时间）。用户消息和工具结果用我们自己的格式，**模型回复原样存**，换厂商时由模型适配层转换。原因是 Claude API 要求交回工具结果时，这一轮的 thinking 块[原样带回](https://platform.claude.com/docs/en/build-with-claude/thinking/reference/blocks#send-thinking-blocks-back)，改动会报错。其他厂商的要求还没查。
+**2. 消息存成什么格式**：用户消息和工具结果用我们自己的格式，**模型回复原样存**，换厂商时由模型适配层转换。
+
+| 消息 | 存什么 |
+|---|---|
+| 用户的话 | 文字；图片和文件存 S3，这里只放引用 |
+| 模型回复 | 思考块、文字、要用哪个工具和参数，整个原样存 |
+| 工具结果 | 对应哪次调用、结果内容、有没有出错；太大就存 S3，这里只放引用 |
+
+每条再加几个统一的字段：`role`、`provider`、`model`、`run_id`、时间、用了多少 token。API key 和各服务的 token 绝不存进来。
+
+**思考块（thinking）也要存**，Claude Code 的会话文件里也有：
+
+- 真正有用的是 `signature`，里面是加密的完整思考。`thinking` 只是给人看的摘要，经常是空的，**不能因为它是空的就丢掉整块**。`redacted_thinking` 块也要留。
+- 同一个 run 里交回工具结果时，[必须原样带回](https://platform.claude.com/docs/en/build-with-claude/thinking/reference/blocks#send-thinking-blocks-back)，改动会报错。用户后来又发新消息时，官方建议也带上，保留下来的思考按输入 token 收费。
+- 换成别的 Claude 模型也照样发，读不了的 API 会自己去掉。换成其他厂商时，由适配层去掉思考块，只留文字和工具记录。
+- 界面上不用显示，也不要写进日志。
+
+其他厂商对自己的思考内容有什么要求，还没查。
 
 **3. 接口怎么改**：`POST /v1/runs` 加一个可选的 `conversation_id`。
 
