@@ -47,6 +47,36 @@ POST /v1/runs
 | `error` | 两边 | 失败原因 |
 | `created_at` / `updated_at` | 两边 | ISO 8601，UTC |
 
+## 设计基准：agent 循环按 Claude 的做法来
+
+agent 怎么设计拿不准时，先看 Claude 官方文档怎么做，照着靠拢。
+
+**循环**：把对话发给模型。只要它回复“我要用工具”（`stop_reason` 是 `tool_use`），就执行工具，再把**原来的对话加上工具结果**重新发过去，直到它不再要工具。
+
+```
+messages = [用户的话]
+重复：
+    把 messages 发给模型
+    模型要用工具   → 执行工具，把模型的回复和工具结果都加进 messages，再来一轮
+    模型给出答案   → 结束，把答案写回 run 记录
+```
+
+Claude Code 也是这个循环，区别是在哪里跑：
+
+| | Claude Code（默认） | GMAP |
+|---|---|---|
+| 循环在哪跑 | 用户的电脑上 | 云端的 agent Lambda |
+| 工具 | 读写本机文件、跑命令 | 日历、Excel、Notion 等 |
+| 对话存在哪 | 本机的一个文件 | DynamoDB（多轮对话还没做） |
+| 怎么显示 | 在同一个程序里直接显示 | 从云端推送到手机（WebSocket 还没做） |
+
+两处和 Claude Code 不同，是我们自己的要求：
+
+- **支持多个模型厂商**：`stop_reason`、`tool_use` 是 Claude API 的叫法，别家的名字和格式不一样。照的是循环的做法，各家的差别由模型适配层处理。
+- **每次调模型、调工具都放进 Durable 的 step**：中断后能接着跑。
+
+参考：[Claude Code 怎么工作](https://code.claude.com/docs/en/how-claude-code-works)、[工具调用循环](https://platform.claude.com/docs/en/agents-and-tools/tool-use/how-tool-use-works)、[流式返回](https://platform.claude.com/docs/en/build-with-claude/streaming)。
+
 ## 写真正的 agent
 
 从 `functions/agent/app.py` 开始，把 `mock_llm` 换成真正的循环。动手前先读架构设计的[第 3 节](../architecture/personal-agent-architecture-zh.md#3-统一的-agent-循环)和[第 6 节](../architecture/personal-agent-architecture-zh.md#6-多租户与用户隔离)。最容易出错的几点：

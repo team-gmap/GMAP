@@ -48,6 +48,36 @@ Both come from server code and can be trusted. The prompt is not in the payload;
 | `error` | both | Why it failed |
 | `created_at` / `updated_at` | both | ISO 8601, UTC |
 
+## Design baseline: the agent loop follows Claude's approach
+
+When an agent design question is unclear, check how the official Claude documentation does it first, and stay close to that.
+
+**The loop**: send the conversation to the model. As long as it answers "I want to use a tool" (`stop_reason` is `tool_use`), run the tool and send **the original conversation plus the tool result** again, until it stops asking for tools.
+
+```
+messages = [the user's prompt]
+repeat:
+    send messages to the model
+    the model wants a tool   → run it, add the model's reply and the tool result to messages, go again
+    the model gives an answer → stop, write the answer to the run record
+```
+
+Claude Code runs the same loop. The difference is where:
+
+| | Claude Code (default) | GMAP |
+|---|---|---|
+| Where the loop runs | On the user's computer | In the agent Lambda, in the cloud |
+| Tools | Local files and shell commands | Calendar, Excel, Notion and so on |
+| Where the conversation is stored | A local file | DynamoDB (multi-turn conversations are not built yet) |
+| How output is shown | Directly, in the same program | Pushed from the cloud to the phone (the WebSocket is not built yet) |
+
+Two things differ from Claude Code because of our own requirements:
+
+- **Several model providers**: `stop_reason` and `tool_use` are Claude API terms, and other providers use different names and formats. We follow how the loop works; the model adapter layer handles the differences.
+- **Every model call and tool call goes inside a durable step**, so an interrupted run can continue.
+
+References: [How Claude Code works](https://code.claude.com/docs/en/how-claude-code-works), [the tool use loop](https://platform.claude.com/docs/en/agents-and-tools/tool-use/how-tool-use-works), [streaming](https://platform.claude.com/docs/en/build-with-claude/streaming).
+
 ## Writing the real agent
 
 Start from `functions/agent/app.py` and replace `mock_llm` with the real loop. Read [section 3](../architecture/personal-agent-architecture-zh.md#3-统一的-agent-循环) and [section 6](../architecture/personal-agent-architecture-zh.md#6-多租户与用户隔离) of the architecture document first. The easiest things to get wrong:
