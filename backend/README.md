@@ -35,6 +35,19 @@ Anything in this section is changed by both owners together, and updated here.
 
 Both come from server code and can be trusted. The prompt is not in the payload; the agent reads it from the run record.
 
+**How information is passed**: the content lives in DynamoDB, and the payload carries only IDs. The agent does not watch the database; the start Lambda wakes it up once the record is saved.
+
+```
+start Lambda   writes the run record (prompt, running) → wakes the agent with the two IDs → answers the user at once
+agent          reads the run record with the two IDs → runs the loop → writes result and done to the run record
+```
+
+- **Why only IDs**: the data exists in one place, so the two sides cannot disagree. Chat history will also be too long to pass as a payload.
+- **Why both IDs**: the record's key is `USER#<user_id>` + `RUN#<run_id>`, so `run_id` alone cannot find it.
+- **Why there is a start Lambda, instead of API Gateway invoking the agent directly**: the agent may run for minutes and pause for hours while it waits for an approval, but API Gateway waits 29 seconds by default. Something has to check the request, create the `run_id` and answer the user first, then let the agent work in the background. Schedules and webhooks will later pass the same two IDs, so the agent handles only one kind of input.
+- **Why the call is asynchronous** (`InvocationType="Event"`): a durable function invoked synchronously can run for at most 30 minutes in total.
+- **Why the `live` alias**: a durable function must be invoked with a version or an alias. `live` points to the latest published version. An execution stays on the version it started on, so deploying new code does not affect it.
+
 **Run record** (DynamoDB table `gmap-dev`):
 
 | Field | Written by | Value |
@@ -62,13 +75,28 @@ repeat:
     the model gives an answer → stop, write the answer to the run record
 ```
 
+There are two levels:
+
+- **Run**: the user sends a message, and the agent works until it has an answer.
+- **Turn**: one model call inside a run. Each round of tool use adds another model call. All of them happen inside the same agent execution, without going through the start Lambda again.
+
+**The model remembers nothing by itself**, so every turn sends everything so far again. For example, "put today's calendar in a spreadsheet":
+
+| Turn | Sent to the model | The model's reply |
+|---|---|---|
+| 1 | The user's message | Use a tool: read the calendar |
+| 2 | The user's message, the calendar call, 3 events | Use a tool: create a spreadsheet |
+| 3 | All of the above, the spreadsheet call, the file link | The answer: done |
+
+The content keeps growing. Later, prompt caching will cut the cost of resending it, and conversations that get too long will be compacted into a summary, as Claude Code does. Neither is built yet.
+
 Claude Code runs the same loop. The difference is where:
 
 | | Claude Code (default) | GMAP |
 |---|---|---|
 | Where the loop runs | On the user's computer | In the agent Lambda, in the cloud |
 | Tools | Local files and shell commands | Calendar, Excel, Notion and so on |
-| Where the conversation is stored | A local file | DynamoDB (multi-turn conversations are not built yet) |
+| Where the conversation is stored | A local file, one line per message | DynamoDB, one item per message (not built yet) |
 | How output is shown | Directly, in the same program | Pushed from the cloud to the phone (the WebSocket is not built yet) |
 
 Two things differ from Claude Code because of our own requirements:
@@ -78,6 +106,76 @@ Two things differ from Claude Code because of our own requirements:
 
 References: [How Claude Code works](https://code.claude.com/docs/en/how-claude-code-works), [the tool use loop](https://platform.claude.com/docs/en/agents-and-tools/tool-use/how-tool-use-works), [streaming](https://platform.claude.com/docs/en/build-with-claude/streaming).
 
+## Multi-turn conversations and queueing (design only, no code yet)
+
+> How messages are stored, and that new messages are queued, is decided. Yijiang and David settle the items under "To be settled" together before writing code.
+
+### How a conversation is stored
+
+**Each message is its own item.** Items are only added, never changed, like Claude Code's session file:
+
+| `pk` | `sk` | Contents |
+|---|---|---|
+| `USER#<user_id>` | `CONV#<conversation ID>` | Title, creation time, `active_run_id` (the run in progress), number of pending messages |
+| `USER#<user_id>` | `MSG#<conversation ID>#0001`, `#0002` … | User messages, model replies, tool calls, tool results |
+
+- **Runs and conversations are separate**: a run records how far this execution has got, a conversation records what was said. The run record gains a conversation ID, which is how the agent finds the conversation. The payload stays the same two IDs.
+- **Tool calls and results are stored too.** Otherwise the agent would not remember what it found when the user asks a follow-up question.
+- **A message that is too large goes to S3**, and the item keeps only a reference. A DynamoDB item can be at most 400 KB, which is also why the whole conversation is not one item.
+
+### When the user sends a message while a run is in progress
+
+This follows Claude Code: **do not interrupt, queue the message**.
+
+- The run is still using tools: once the current tools finish, the message is added to **this run**.
+- The run has already given its answer: this run ends, and the queued messages automatically open **a new run**, which means the agent Lambda is started again.
+
+(What the Claude Code documentation calls a "turn" here is one of our runs.)
+
+```
+start Lambda receives a message
+    no run in progress for this conversation  → create a run, wake the agent
+    a run is in progress                      → only save the message as pending, do not start another agent
+
+agent
+    repeat:
+        take the pending messages, add them to messages    ← before every model call
+        send messages to the model
+        the model wants a tool    → run it, add the reply and the result to messages, go again
+        the model gives an answer → write the result, this run ends
+    messages still pending at the end → open a new run for them
+```
+
+The code has to guarantee the following:
+
+- **Two messages at the same time start only one agent**: claim `active_run_id` with a conditional write. The message that loses is queued.
+- **A message that arrives just as the agent finishes is not lost**: checking that nothing is pending and clearing `active_run_id` happen in the same conditional write. If it fails, messages are waiting, so `active_run_id` is switched to a new run and that run is started. In turn, when the start Lambda queues a message it checks that the run is still in progress, and opens a new run if it has ended.
+- **`active_run_id` is also cleared when the agent fails to start, raises an error or times out.** Otherwise the conversation keeps queueing messages that nobody handles.
+- **Pending messages do not go straight into `MSG#`**: the Claude API requires tool results to come [right after the tool calls](https://platform.claude.com/docs/en/agents-and-tools/tool-use/handle-tool-calls), with no other message in between. So they are saved separately first, and the agent places them after the tool results. The exact placement differs between Claude models; see the [official guide](https://platform.claude.com/docs/en/build-with-claude/mid-conversation-system-messages#placement-after-tool-results).
+- **The step that takes pending messages may run again.** A rerun must neither lose nor repeat a message.
+
+### To be settled
+
+- **Who opens the new run** when messages are still queued as a run ends. Suggestion: in its last step the agent creates the run record and asynchronously invokes its own `live` alias, which means its role needs permission to invoke itself. The alternative is to leave it to the start Lambda.
+- **Who writes which messages.** Suggestion: the start Lambda writes only pending messages, and the agent writes everything under `MSG#`, so order and numbering cannot conflict.
+- **The format of stored `messages`**: several model providers are supported, so either one common format or each provider's own.
+- **The API change.** Suggestion: `POST /v1/runs` takes an optional `conversation_id`. Without it a new conversation starts; one that is not the caller's gives a 404. A queued message gets the `run_id` of the run in progress.
+- **Who clears `active_run_id` when the agent times out or is killed**: the agent's own code can no longer run at that point.
+- **What happens to queued messages when the run fails, or while it waits for an approval.**
+
+References: [sending messages while Claude works](https://code.claude.com/docs/en/interactive-mode), [how Claude Code works](https://code.claude.com/docs/en/how-claude-code-works).
+
+## Not built yet
+
+Suggested order:
+
+1. `GET /v1/runs/{run_id}`: read the status and result of a run.
+2. Multi-turn conversations and queueing (the section above). Best settled before the real loop is written.
+3. WebSocket: push output to the client while it is generated.
+4. Approvals, and interrupting a run in progress (like Esc in Claude Code).
+
+Quota checks (runs per user per day, concurrent runs) come later. For now the API rate limit and admin-only account creation stand in for them.
+
 ## Writing the real agent
 
 Start from `functions/agent/app.py` and replace `mock_llm` with the real loop. Read [section 3](../architecture/personal-agent-architecture-zh.md#3-统一的-agent-循环) and [section 6](../architecture/personal-agent-architecture-zh.md#6-多租户与用户隔离) of the architecture document first. The easiest things to get wrong:
@@ -86,9 +184,12 @@ Start from `functions/agent/app.py` and replace `mock_llm` with the real loop. R
 - **Step return values are stored.** Never return an API key or token; put large results in S3 and return a reference.
 - **Do not rename or reorder steps casually.** Paused executions would fail to resume.
 - **Keep nothing about a user in module-level variables or `/tmp`.** The next invocation may be another user.
+- **The user's name is in Cognito, not in the table.** Preferences, the default model and long-term memory will go in `USER#<user_id>` / `PROFILE`.
 - **Write `status = failed` back on failure.** The mock does not do this yet: if the agent raises an error now, the run stays `running` forever.
+- **Python must be 3.13 or 3.14.** Durable Functions does not support newer versions. Everything uses 3.14 now.
+- **The current limits were chosen for the mock; change them as needed** (in `infra/lambda-agent.tf`): 1 hour for the whole execution, 5 minutes for each invocation, 256 MB of memory, execution history kept for 7 days. Changing `durable_config` recreates the function; see "Deploying" below. The loop also needs its own limits on turns and cost.
 - **Permissions and dependencies are not automatic**:
-  - The agent's role can only read and update this table. Add new permissions in `infra/lambda-agent.tf`.
+  - The agent's role can only read and update items in this table by key (`GetItem`, `UpdateItem`). Storing conversations also needs `Query` and `PutItem`; add them in `infra/lambda-agent.tf`.
   - Packaging only zips the files in `functions/agent/`; it **does not install dependencies**. Add an install step before using an LLM SDK. Before launch, bundle a pinned version of the durable SDK too.
 
 ## Setup
@@ -126,6 +227,8 @@ From `backend/`; no AWS account needed:
 uv run pytest
 ```
 
+DynamoDB is simulated with [moto](https://docs.getmoto.org/) and the agent call uses a fake client, so the tests never touch real AWS.
+
 ## Deploying
 
 From `backend/infra/`. Run `terraform init` once, then each time:
@@ -142,6 +245,9 @@ Read the `plan` before you `apply`, especially anything marked `destroy` or `mus
   - the sign-in and case-sensitivity settings in `cognito-users.tf`: every account is lost
   - `durable_config` in `lambda-agent.tf`: the function's old versions and execution history are lost
 - **API Gateway changes take a moment to go live**. Wait about half a minute before testing.
+- **There is only one environment, `dev`**, and every resource name starts with `gmap-dev`. `prod` will be added shortly before launch.
+- **Rename Terraform resources with a `moved` block**, not `terraform state mv`, so the rename shows up in the `plan`.
+- **This repository is public**: never commit keys, passwords, `*.tfvars`, Terraform state or the AWS account ID.
 
 ## Testing the deployed API
 
@@ -210,4 +316,7 @@ Every error has the same format ([RFC 9457](https://www.rfc-editor.org/rfc/rfc94
 2. Create `infra/lambda-<name>.tf` with the function, its own role, its log group and its route. `lambda-start-run.tf` is a good template.
 3. In `infra/api-gateway-rest.tf`, add the new file's `filesha1` and the route resources' `id`s to the deployment `triggers`. **Without this the new endpoint does not go live.**
 
-Every endpoint follows the same rule: the caller's identity comes only from `claims["sub"]` in the token, data is looked up only under `USER#<sub>`, and anything not found is a 404.
+Every endpoint follows the same rules:
+
+- The caller's identity comes only from `claims["sub"]` in the token, data is looked up only under `USER#<sub>`, and anything not found is a 404.
+- Errors use the shared format above, with `code` in upper case and underscores. Catch exceptions and return the 500 yourself, or the client gets API Gateway's own format.

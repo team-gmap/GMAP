@@ -34,6 +34,19 @@ POST /v1/runs
 
 两个值都来自服务端，可以信任。prompt 不在参数里，agent 自己从 run 记录读。
 
+**信息怎么传**：内容都放在 DynamoDB，调用参数只带 ID。agent 不用盯着数据库，是启动 Lambda 存好之后叫醒它的。
+
+```
+启动 Lambda   写 run 记录（prompt，running） → 叫醒 agent，只传两个 ID → 马上回复用户
+agent         用两个 ID 读 run 记录 → 跑循环 → 把 result 和 done 写回 run 记录
+```
+
+- **为什么只传 ID**：数据只存一份，两边不会对不上；以后加上聊天历史，内容太长，也不适合当参数传。
+- **为什么两个 ID 都要**：记录的键是 `USER#<user_id>` + `RUN#<run_id>`，只有 `run_id` 查不到。
+- **为什么要有启动 Lambda，不让 API Gateway 直接调 agent**：agent 可能跑几分钟，等审批时会停几小时，而 API Gateway 默认最多等 29 秒。所以要有人先检查请求、生成 `run_id`、当场回复用户，再让 agent 在后台跑。以后定时任务和 webhook 也传同样的两个 ID，agent 只用处理一种输入。
+- **为什么用异步调用**（`InvocationType="Event"`）：同步调用 Durable 函数，整个执行最长只有 30 分钟。
+- **为什么调 `live` 别名**：Durable 函数必须带版本号或别名才能调。`live` 指向最新发布的版本，已经开始的执行会一直用它开始时的版本，部署新代码不影响它。
+
 **run 记录**（DynamoDB 表 `gmap-dev`）：
 
 | 字段 | 谁写 | 值 |
@@ -61,13 +74,28 @@ messages = [用户的话]
     模型给出答案   → 结束，把答案写回 run 记录
 ```
 
+分两层看：
+
+- **run**：用户发一次消息，agent 从开始干活到给出答案。
+- **轮（turn）**：一个 run 里面调一次模型。用了几次工具，就会多调几次模型，全都在同一个 agent 执行里完成，不会再经过启动 Lambda。
+
+**模型自己不记事**，所以每一轮都要把到目前为止的全部内容重新发一遍。例如“把今天的日程做成表格”：
+
+| 轮 | 发给模型的内容 | 模型的回复 |
+|---|---|---|
+| 1 | 用户的话 | 要用工具：查日历 |
+| 2 | 用户的话、查日历、3 条日程 | 要用工具：生成表格 |
+| 3 | 上面全部、生成表格、文件链接 | 答案：做好了 |
+
+内容会越来越长。重复发送的费用以后用 prompt caching 降，太长时像 Claude Code 那样压缩成摘要，两样都还没做。
+
 Claude Code 也是这个循环，区别是在哪里跑：
 
 | | Claude Code（默认） | GMAP |
 |---|---|---|
 | 循环在哪跑 | 用户的电脑上 | 云端的 agent Lambda |
 | 工具 | 读写本机文件、跑命令 | 日历、Excel、Notion 等 |
-| 对话存在哪 | 本机的一个文件 | DynamoDB（多轮对话还没做） |
+| 对话存在哪 | 本机的一个文件，一行一条 | DynamoDB，一条消息一条记录（还没做） |
 | 怎么显示 | 在同一个程序里直接显示 | 从云端推送到手机（WebSocket 还没做） |
 
 两处和 Claude Code 不同，是我们自己的要求：
@@ -77,6 +105,76 @@ Claude Code 也是这个循环，区别是在哪里跑：
 
 参考：[Claude Code 怎么工作](https://code.claude.com/docs/en/how-claude-code-works)、[工具调用循环](https://platform.claude.com/docs/en/agents-and-tools/tool-use/how-tool-use-works)、[流式返回](https://platform.claude.com/docs/en/build-with-claude/streaming)。
 
+## 多轮对话和排队（设计，还没写代码）
+
+> 存法和“要排队”已经定了。标着“待商量”的，写代码前 Yijiang 和 David 一起定。
+
+### 对话怎么存
+
+**每条消息存一条记录**，只往后加，不改旧的，和 Claude Code 的会话文件一样：
+
+| `pk` | `sk` | 内容 |
+|---|---|---|
+| `USER#<user_id>` | `CONV#<对话 ID>` | 标题、创建时间、`active_run_id`（正在跑的 run）、待处理消息数 |
+| `USER#<user_id>` | `MSG#<对话 ID>#0001`、`#0002` … | 用户的话、模型回复、工具调用、工具结果 |
+
+- **run 和对话分开存**：run 记“这次执行跑到哪了”，对话记“聊过什么”。run 记录会多一个对话 ID，agent 靠它找到对话。调用参数不变，仍然只有两个 ID。
+- **工具调用和结果也要存**，不然下一次用户追问时，agent 不记得查到过什么。
+- **单条太大就存 S3**，记录里只放引用。DynamoDB 一条最多 400 KB，所以也没有把整个对话存成一条。
+
+### run 没跑完时用户又发消息
+
+照 Claude Code 的做法，**不打断，先排队**：
+
+- run 还在用工具：等手上的工具跑完，把消息加进**这个 run**。
+- run 已经给出答案：结束这个 run，自动用排队的消息开**一个新的 run**，也就是再启动一次 agent Lambda。
+
+（Claude Code 文档在这里说的“一轮 turn”，对应我们的一个 run。）
+
+```
+启动 Lambda 收到消息
+    这个对话没有 run 在跑  → 建 run，叫醒 agent
+    有 run 在跑           → 只把消息存成待处理，不再启动 agent
+
+agent
+    重复：
+        取出待处理的消息，加进 messages        ← 每次调模型之前
+        把 messages 发给模型
+        模型要用工具   → 执行工具，把回复和结果加进 messages，再来一轮
+        模型给出答案   → 写回结果，这个 run 结束
+    结束时还有待处理的消息  → 开一个新的 run 来处理
+```
+
+写的时候要保证这几点：
+
+- **两条消息同时到，只能启动一个 agent**：用条件写入抢 `active_run_id`，没抢到的那条去排队。
+- **agent 刚要结束时来了消息，不能漏**：“没有待处理的消息”和“清掉 `active_run_id`”要在同一次条件写入里完成。写入失败说明有消息在排队，就把 `active_run_id` 换成新的 run，再启动它。反过来，启动 Lambda 排队时也要确认那个 run 还在跑，已经结束了就开新的 run。
+- **agent 没启动成功、出错或超时，也要清掉 `active_run_id`**，否则这个对话会一直排队，没人处理。
+- **待处理的消息不能直接插进 `MSG#`**：Claude API 要求工具结果[紧跟在工具调用后面](https://platform.claude.com/docs/en/agents-and-tools/tool-use/handle-tool-calls)，中间不能有别的消息。所以要先单独存，由 agent 取出来，放到工具结果后面。Claude 不同型号的放法不一样，见[官方说明](https://platform.claude.com/docs/en/build-with-claude/mid-conversation-system-messages#placement-after-tool-results)。
+- **取消息的 step 可能会重跑**，重跑时不能漏，也不能重复。
+
+### 待商量
+
+- **谁来开新的 run**（上一个 run 结束时还有消息在排队）。建议：agent 在最后一个 step 里建 run 记录，再异步调用自己的 `live` 别名，这样要给它的角色加调用自己的权限。另一种是交给启动 Lambda。
+- **谁写哪些消息**。建议：启动 Lambda 只写待处理的消息，`MSG#` 全部由 agent 写，这样顺序和编号不会冲突。
+- **`messages` 存成什么格式**：要支持多个模型厂商，存统一格式还是各家的原始格式。
+- **接口怎么改**。建议：`POST /v1/runs` 加一个可选的 `conversation_id`，不传就开新对话，不是自己的就返回 404；排队时返回正在跑的那个 `run_id`。
+- **agent 超时或被强制结束时，谁来清掉 `active_run_id`**：这时 agent 自己的代码已经跑不了了。
+- **run 失败或者在等审批时**，排队的消息怎么处理。
+
+参考：[运行中发消息](https://code.claude.com/docs/en/interactive-mode)、[Claude Code 怎么工作](https://code.claude.com/docs/en/how-claude-code-works)。
+
+## 还没做的
+
+建议的顺序：
+
+1. `GET /v1/runs/{run_id}`：查一次 run 的状态和结果。
+2. 多轮对话和排队（上一节）。最好在写真正的循环之前定下来。
+3. WebSocket：边生成边推送给客户端。
+4. 审批，以及打断正在跑的 run（相当于 Claude Code 的 Esc）。
+
+额度检查（每个用户每天几次、同时几个）以后再做。现在靠 API 限流，以及只有管理员能建账号。
+
 ## 写真正的 agent
 
 从 `functions/agent/app.py` 开始，把 `mock_llm` 换成真正的循环。动手前先读架构设计的[第 3 节](../architecture/personal-agent-architecture-zh.md#3-统一的-agent-循环)和[第 6 节](../architecture/personal-agent-architecture-zh.md#6-多租户与用户隔离)。最容易出错的几点：
@@ -85,9 +183,12 @@ Claude Code 也是这个循环，区别是在哪里跑：
 - **step 的返回值会被存档**，不能含 API key 或 token；大的结果存 S3，只返回引用。
 - **不要随便改 step 的名字和顺序**，暂停中的执行会恢复失败。
 - **和用户有关的东西不放模块级变量或 `/tmp`**，下一次调用可能是另一个用户。
+- **用户的名字在 Cognito，不在表里**。以后的偏好、默认模型、长期记忆放 `USER#<user_id>` / `PROFILE`。
 - **失败要写回 `status = failed`。** mock 还没做这件事：agent 现在如果报错，run 会一直停在 `running`。
+- **Python 只能用 3.13 或 3.14**，Durable Functions 不支持更新的版本。现在统一用 3.14。
+- **现在的上限是 mock 用的，可以按需要改**（在 `infra/lambda-agent.tf`）：整次执行 1 小时，单次运行 5 分钟，内存 256 MB，执行记录保留 7 天。改 `durable_config` 会重建函数，见下面的“部署”。循环里还要自己加最大轮次和最大花费。
 - **权限和依赖要自己加**：
-  - agent 的角色现在只能读、改这张表，新权限加在 `infra/lambda-agent.tf`。
+  - agent 的角色现在只能按键读、改这张表里的记录（`GetItem`、`UpdateItem`）。存对话还要加 `Query` 和 `PutItem`，写在 `infra/lambda-agent.tf`。
   - 打包时只会压缩 `functions/agent/` 里的文件，**不会安装依赖**。用到 LLM SDK 时，要先加上安装依赖的步骤。正式上线前，Durable SDK 也要固定版本、一起打包。
 
 ## 准备环境
@@ -125,6 +226,8 @@ export AWS_PROFILE=gmap
 uv run pytest
 ```
 
+DynamoDB 用 [moto](https://docs.getmoto.org/) 模拟，调用 agent 用假的 client，不会碰到真的 AWS。
+
 ## 部署
 
 在 `backend/infra/` 下。第一次先跑 `terraform init`，之后每次：
@@ -141,6 +244,9 @@ terraform apply
   - `cognito-users.tf` 里的登录方式和大小写设置，所有账号都会没了；
   - `lambda-agent.tf` 里的 `durable_config`，函数的旧版本和执行记录会没了。
 - **API Gateway 的改动要过一会儿才生效**，部署后隔半分钟再测。
+- **现在只有一套 `dev` 环境**，资源名都以 `gmap-dev` 开头。快正式上线时再加 `prod`。
+- **给 Terraform 资源改名用 `moved` 块**，不用 `terraform state mv`，这样在 `plan` 里就能看到。
+- **这是公开仓库**：key、密码、`*.tfvars`、Terraform state、AWS 账号 ID 都不要提交。
 
 ## 测试线上的 API
 
@@ -209,4 +315,7 @@ aws dynamodb scan --region ap-southeast-2 --table-name gmap-dev --filter-express
 2. 新建 `infra/lambda-<名字>.tf`，函数、它自己的角色、日志组、路由都写在里面，可以照着 `lambda-start-run.tf` 写。
 3. 在 `infra/api-gateway-rest.tf` 的 deployment `triggers` 里，加上新文件的 `filesha1` 和路由资源的 `id`。**漏了这一步，新接口不会上线。**
 
-每个接口都要遵守：用户身份只从 token 的 `claims["sub"]` 取，数据只在 `USER#<sub>` 下查，查不到就返回 404。
+每个接口都要遵守：
+
+- 用户身份只从 token 的 `claims["sub"]` 取，数据只在 `USER#<sub>` 下查，查不到就返回 404。
+- 错误用上面的统一格式，`code` 全大写加下划线。自己捕获异常并返回 500，不然客户端收到的是 API Gateway 的格式。
