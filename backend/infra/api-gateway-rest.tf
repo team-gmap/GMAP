@@ -1,9 +1,9 @@
 # REST API 里整个 API 只有一份的东西：API 本身、Cognito 授权器、/v1、API Gateway 自己的错误响应、deployment、stage、限流。
-# 每个接口自己的路径、方法、集成、调用权限跟着它的 Lambda 文件（如 POST /v1/runs 在 lambda-start-run.tf）。
+# 每个接口自己的路径、方法、集成、调用权限跟着它的 Lambda 文件（接口都在 lambda-api.tf）。
 # 选 REST API 不选 HTTP API：以后要用的 WAF、按用户限流（usage plan）、API key 只有 REST API 有（设计文档第 5 节）。
 # The parts of the REST API there is one of: the API, the Cognito authorizer, /v1, API Gateway's own error
 # responses, the deployment, the stage and throttling. Each endpoint's path, method, integration and invoke
-# permission live with its Lambda (POST /v1/runs is in lambda-start-run.tf).
+# permission live with its Lambda (the endpoints are in lambda-api.tf).
 # REST rather than HTTP API: WAF, per-user throttling (usage plans) and API keys are REST-only (design doc 5).
 
 resource "aws_api_gateway_rest_api" "api" {
@@ -106,11 +106,14 @@ resource "aws_api_gateway_deployment" "api" {
       [for response in aws_api_gateway_gateway_response.known : response.id],
       [for response in aws_api_gateway_gateway_response.fallback : response.id],
 
-      # POST /v1/runs
-      filesha1("${path.module}/lambda-start-run.tf"),
-      aws_api_gateway_resource.runs.id,
-      aws_api_gateway_method.runs_post.id,
-      aws_api_gateway_integration.runs_post.id,
+      # 全部接口（lambda-api.tf）：新路径资源在这里加，方法、集成按 routes 自动覆盖。
+      # Every endpoint (lambda-api.tf): add a new path resource here; methods and integrations follow routes.
+      filesha1("${path.module}/lambda-api.tf"),
+      [for id in values(local.path_ids) : id],
+      aws_api_gateway_resource.chat.id,
+      aws_api_gateway_resource.settings.id,
+      [for method in aws_api_gateway_method.route : method.id],
+      [for integration in aws_api_gateway_integration.route : integration.id],
     ]))
   }
 

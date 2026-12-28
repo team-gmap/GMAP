@@ -1,5 +1,6 @@
-# Local development and tests only (uv). Not a package: each Lambda under functions/ is zipped on its own.
-# 只用于本地开发和测试（uv）。不是一个包：functions/ 下每个 Lambda 单独打包。
+# Local development, tests and the Lambda build (uv). Not an installable package: src/gmap is
+# zipped with its dependencies by scripts/build_lambda.sh, and every Lambda runs from that zip.
+# 本地开发、测试和打包（uv）。不是可安装的包：scripts/build_lambda.sh 把 src/gmap 连同依赖打成一个 zip。
 [project]
 name = "gmap-backend"
 version = "0.1.0"
@@ -7,17 +8,39 @@ description = "GMAP backend: Lambda functions, infrastructure and tests"
 # Same version as the Lambda runtime (python3.14).
 # 和 Lambda 运行时一样（python3.14）。
 requires-python = ">=3.14,<3.15"
-dependencies = []
+dependencies = [
+    "aws-durable-execution-sdk-python>=3.1,<4",
+    "boto3>=1.45.5",
+    "openai>=3,<4",
+]
 
 [dependency-groups]
 dev = [
-    "boto3>=1.45.5",
-    "moto[dynamodb]>=5.2.7",
+    "aws-durable-execution-sdk-python-testing>=1.5.0",
+    "moto[dynamodb,kms]>=5.2.7",
+    "pyright>=1.1.414",
     "pytest>=9.2.0",
+    "ruff>=0.17.8",
 ]
 
 [tool.uv]
 package = false
 
+[tool.ruff]
+line-length = 100
+target-version = "py314"
+src = ["src", "tests", "scripts"]
+# Python files only. This ruff also formats code blocks inside Markdown, and the shared
+# design documents are not ours to reformat.
+include = ["*.py", "*.pyi", "pyproject.toml"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.pyright]
+include = ["src", "tests", "scripts"]
+extraPaths = ["src"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["src"]

@@ -4,7 +4,7 @@ output "api_url" {
 }
 
 output "runs_url" {
-  description = "POST /v1/runs 的完整地址，测试时直接用 / Full URL of POST /v1/runs, ready for tests."
+  description = "POST /v1/runs 的完整地址（发 prompt、打断）/ Full URL of POST /v1/runs (send a prompt, interrupt)."
   # trimsuffix：不管 invoke_url 末尾有没有 /，都不会拼出 //。
   # trimsuffix: no double slash whether or not invoke_url ends with /.
   value = "${trimsuffix(aws_api_gateway_stage.api.invoke_url, "/")}/v1/runs"
@@ -34,4 +34,14 @@ output "user_pool_client_id" {
 output "user_pool_id" {
   description = "user pool ID / User pool ID."
   value       = aws_cognito_user_pool.users.id
+}
+
+output "region" {
+  description = "部署区域，scripts/chat.py 登录要用 / Deployment region; scripts/chat.py needs it to sign in."
+  value       = var.region
+}
+
+output "agent_function" {
+  description = "agent 函数名，看日志和 Durable executions 时用 / Agent function name, for logs and Durable executions."
+  value       = aws_lambda_function.agent.function_name
 }

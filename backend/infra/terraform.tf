@@ -14,13 +14,6 @@ terraform {
       version = "~> 6.75"
     }
 
-    # Zips each Lambda's code folder.
-    # 把每个 Lambda 的代码目录打成 zip。
-    archive = {
-      source  = "hashicorp/archive"
-      version = "~> 2.8"
-    }
-
     # Password for the smoke test user, so none is written in this public repo.
     # 生成 smoke test 账号的密码，公开仓库里不写密码。
     random = {
