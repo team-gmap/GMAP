@@ -233,7 +233,7 @@ def lambda_handler(event, context: DurableContext):
 
 ![Python 版 AWS 架构](aws-architecture-zh.png)
 
-> 可编辑的源文件：[aws-architecture-zh.drawio](aws-architecture-zh.drawio)。虚线表示第二阶段的内容或加密关系。
+> 可编辑的源文件：[aws-architecture-zh.drawio](aws-architecture-zh.drawio)。实线、深色表示代码已经写好，虚线、浅色表示还没做。
 
 | 组件 | 选择 | 说明 |
 |---|---|---|
