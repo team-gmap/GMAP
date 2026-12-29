@@ -1,0 +1,53 @@
+"""Each Lambda builds its real parts from environment variables. Building them calls no AWS API,
+so this catches a wrong name or missing setting without an account."""
+
+import pytest
+
+from gmap.handlers import agent_run, cancel_run, chats, memory, model_key, start_run
+
+ENVIRONMENT = {
+    "AWS_DEFAULT_REGION": "ap-southeast-2",
+    "AWS_ACCESS_KEY_ID": "test",
+    "AWS_SECRET_ACCESS_KEY": "test",
+    "TABLE_NAME": "gmap-test",
+    "KMS_KEY_ID": "key-id",
+    "AGENT_FUNCTION": "gmap-test-agent",
+    "DEEPSEEK_MODEL": "deepseek-flash",
+}
+
+
+@pytest.fixture
+def aws_settings(monkeypatch):
+    for name, value in ENVIRONMENT.items():
+        monkeypatch.setenv(name, value)
+    for module in (agent_run, cancel_run, chats, memory, model_key, start_run):
+        module.deps.cache_clear()
+    yield
+    for module in (agent_run, cancel_run, chats, memory, model_key, start_run):
+        module.deps.cache_clear()
+
+
+def test_every_function_builds_from_the_settings_terraform_gives_it(aws_settings):
+    assert agent_run.deps().policy.compact_at == 600_000
+    assert agent_run.deps().model_for("u1") is not None
+    assert chats.deps().chats is not None
+    assert memory.deps().chats is not None
+    assert cancel_run.deps().stop is not None
+    assert model_key.deps().vault is not None
+    assert start_run.deps().has_key is not None
+    assert start_run.deps().stop is not None
+
+
+def test_a_missing_setting_fails_at_start_up_naming_it(monkeypatch):
+    monkeypatch.setenv("AWS_DEFAULT_REGION", "ap-southeast-2")
+    monkeypatch.delenv("TABLE_NAME", raising=False)
+    chats.deps.cache_clear()
+    with pytest.raises(KeyError, match="TABLE_NAME"):
+        chats.deps()
+    chats.deps.cache_clear()
+
+
+def test_the_model_for_a_user_does_not_hold_a_key_until_it_is_used(aws_settings):
+    model = agent_run.deps().model_for("u1")
+    assert "key" not in vars(model).get("_model", "")  # only the loader and the model name
+    assert set(vars(model)) == {"_load_key", "_model"}

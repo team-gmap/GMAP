@@ -20,3 +20,21 @@ variable "region" {
   type        = string
   default     = "ap-southeast-2"
 }
+
+variable "deepseek_model" {
+  description = "agent 默认用的 DeepSeek 模型 / DeepSeek model the agent calls."
+  type        = string
+  default     = "deepseek-flash"
+}
+
+variable "compact_at_tokens" {
+  description = "对话达到这么多 token 就先做摘要再回复；正式用 600000，测试时调小才能在短对话上看到压缩 / A chat this big is summarised before the next reply. 600000 in real use; lower it to see compaction on a short chat."
+  type        = number
+  default     = 600000
+}
+
+variable "keep_recent_tokens" {
+  description = "摘要后逐字保留的最新消息大小，必须小于 compact_at_tokens / Newest messages kept word for word after a summary; must be below compact_at_tokens."
+  type        = number
+  default     = 50000
+}

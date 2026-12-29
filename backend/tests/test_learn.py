@@ -1,0 +1,141 @@
+import json
+from datetime import UTC, datetime
+
+from gmap.agent.learn import learn
+from gmap.domain.context import ContextPolicy
+from gmap.domain.run import Failure, Outcome
+from gmap.ports.agent_ports import ModelRefused, ModelUnavailable
+from tests.fakes import FakeChatStore, InlineSteps, ScriptedModel, model_reply
+
+NOW = datetime(2026, 12, 18, 9, 30, tzinfo=UTC)
+DONE = Outcome(status="done", compacted=False, reply_seq=0)
+
+
+def conversation(turns: int) -> list[tuple[str, str, int]]:
+    """`turns` user messages, each answered, ending with the user's newest one answered too."""
+    chat: list[tuple[str, str, int]] = []
+    for i in range(turns):
+        chat += [("user", f"question {i}", 10), ("assistant", f"answer {i}", 10)]
+    return chat
+
+
+def finished(store: FakeChatStore) -> Outcome:
+    return Outcome(status="done", compacted=False, reply_seq=max(store.messages))
+
+
+def answer(**ops) -> dict:
+    ops = {"add": [], "update": [], "forget": [], **ops}
+    return model_reply(json.dumps(ops))
+
+
+def go(store, model, outcome=None, steps=None, **policy):
+    steps = steps or InlineSteps()
+    result = learn(
+        store.run,
+        outcome or finished(store),
+        store,
+        model,
+        steps,
+        ContextPolicy(**policy),
+        now=lambda: NOW,
+    )
+    return result, steps
+
+
+def test_a_few_ordinary_messages_do_not_cost_a_model_call():
+    store = FakeChatStore(conversation(2))
+    model = ScriptedModel()
+    go(store, model)
+
+    assert model.requests == []
+    assert store.applied == []
+
+
+def test_after_enough_messages_the_agent_reads_them_and_saves_what_it_learned():
+    store = FakeChatStore(conversation(4))  # 8 messages: the default threshold
+    model = ScriptedModel(answer(add=[{"kind": "habit", "text": "Asks about flights on Fridays"}]))
+    result, steps = go(store, model)
+
+    assert result == {"ok": True, "added": 1, "updated": 0, "forgotten": 0}
+    assert steps.names == ["learn-plan", "learn"]
+    ((learned, upto),) = store.applied
+    assert learned["add"] == [{"kind": "habit", "text": "Asks about flights on Fridays"}]
+    assert upto == 8
+    sent = "\n".join(m["content"] for m in model.requests[0])
+    assert "question 0" in sent and "answer 3" in sent
+
+
+def test_an_outright_request_to_remember_does_not_wait_for_the_threshold():
+    store = FakeChatStore(
+        [("user", "Remember that I am vegetarian", 10), ("assistant", "Noted", 5)]
+    )
+    model = ScriptedModel(answer(add=[{"kind": "fact", "text": "Is vegetarian"}]))
+    go(store, model)
+
+    assert len(model.requests) == 1
+    assert store.applied[0][0]["add"] == [{"kind": "fact", "text": "Is vegetarian"}]
+
+
+def test_messages_already_learned_from_are_not_read_again():
+    store = FakeChatStore(conversation(6))
+    store.chat["learned_upto"] = 8
+    model = ScriptedModel(answer())
+    go(store, model, learn_every=2)
+
+    sent = "\n".join(m["content"] for m in model.requests[0])
+    assert "question 3" not in sent and "question 4" in sent
+
+
+def test_a_run_that_did_not_answer_learns_nothing():
+    store = FakeChatStore(conversation(4))
+    model = ScriptedModel()
+    result, steps = go(
+        store, model, Outcome(status="failed", compacted=False, error=Failure.NO_KEY)
+    )
+
+    assert result is None and steps.names == [] and model.requests == []
+
+
+def test_a_secret_the_model_wrongly_picked_up_is_never_saved():
+    store = FakeChatStore(conversation(4))
+    model = ScriptedModel(answer(add=[{"kind": "fact", "text": "Password is hunter2"}]))
+    go(store, model)
+
+    assert store.applied[0][0]["add"] == []
+
+
+def test_an_answer_that_makes_no_sense_still_moves_the_mark_so_it_is_not_retried_forever():
+    store = FakeChatStore(conversation(4))
+    model = ScriptedModel(model_reply("I could not think of anything"))
+    go(store, model)
+
+    assert store.applied[0][1] == 8
+
+
+def test_a_model_that_cannot_be_reached_never_breaks_the_run():
+    store = FakeChatStore(conversation(4))
+    model = ScriptedModel(*[ModelUnavailable("down")] * 3)
+    result, _ = go(store, model)
+
+    assert result == {"ok": False}
+    assert store.applied == []  # nothing marked: the next run will try again
+
+
+def test_a_refusal_never_breaks_the_run():
+    store = FakeChatStore(conversation(4))
+    model = ScriptedModel(ModelRefused(Failure.BAD_KEY))
+    result, _ = go(store, model)
+
+    assert result == {"ok": False}
+
+
+def test_a_resumed_run_does_not_ask_the_model_again():
+    store = FakeChatStore(conversation(4))
+    saved = {
+        "learn-plan": {"learn": True, "today": "2026-12-18"},
+        "learn": {"ok": True, "added": 1, "updated": 0, "forgotten": 0},
+    }
+    model = ScriptedModel()
+    go(store, model, steps=InlineSteps(saved))
+
+    assert model.requests == []

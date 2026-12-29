@@ -1,0 +1,98 @@
+"""The only durable function: it answers one user message, then learns from it. It wires real
+parts into the loop.
+
+A resumed run replays this function from its first line. Finished steps return what they saved;
+nothing outside a step may touch storage, the clock or the network.
+"""
+
+import json
+import logging
+import os
+from collections.abc import Callable
+from dataclasses import dataclass
+from functools import cache
+from typing import Any
+
+from aws_durable_execution_sdk_python import DurableContext, durable_execution
+
+from gmap.adapters.durable_steps import DurableSteps
+from gmap.agent.learn import learn
+from gmap.agent.loop import run_agent
+from gmap.domain.context import ContextPolicy
+from gmap.handlers.config import policy_from_env
+from gmap.ports.agent_ports import Model
+from gmap.ports.chat_ports import ChatStore
+
+logger = logging.getLogger(__name__)
+logger.setLevel(logging.INFO)
+
+
+@dataclass(frozen=True)
+class Deps:
+    """Everything the handler needs from outside. Holds clients and settings, never user data."""
+
+    chats: ChatStore
+    model_for: Callable[[str], Model]  # the model, set up with that user's own key
+    policy: ContextPolicy
+
+
+@cache
+def deps() -> Deps:
+    import boto3
+    from botocore.config import Config
+
+    from gmap.adapters.deepseek import DeepSeekModel
+    from gmap.adapters.dynamo_chats import DynamoChatStore
+    from gmap.adapters.secrets import SecretVault
+
+    aws = Config(
+        connect_timeout=2,
+        read_timeout=10,
+        retries={"mode": "standard", "total_max_attempts": 3},
+    )
+    dynamodb: Any = boto3.resource("dynamodb", config=aws)  # no type stubs
+    table = dynamodb.Table(os.environ["TABLE_NAME"])
+    vault = SecretVault(table, boto3.client("kms", config=aws), os.environ["KMS_KEY_ID"])
+    model_name = os.environ["DEEPSEEK_MODEL"]
+
+    def model_for(user_id: str) -> Model:
+        # The key is read from the vault inside the step that calls the model, then dropped.
+        return DeepSeekModel(lambda: vault.load(f"USER#{user_id}", "deepseek"), model_name)
+
+    return Deps(DynamoChatStore(table), model_for, policy_from_env(os.environ))
+
+
+@durable_execution
+def handler(event: dict[str, Any], context: DurableContext) -> dict[str, str]:
+    d = deps()
+    steps = DurableSteps(context)
+    # Only ids arrive in the event, from our own start function. The record is the truth.
+    user_id, space_id, run_id = event["user_id"], event["space_id"], event["run_id"]
+    run = steps.run("load-run", lambda: d.chats.load_run(user_id, space_id, run_id))
+
+    model = d.model_for(run["user_id"])
+    outcome = run_agent(run, d.chats, model, steps, d.policy)
+    steps.run("finish", lambda: d.chats.finish_run(run, outcome))
+    # Only now, with the answer saved and the chat handed back: the user is not kept waiting,
+    # and whatever goes wrong while learning leaves the answer as it is.
+    learned = learn(run, outcome, d.chats, model, steps, d.policy)
+
+    # No message text and no key: ids, the result and counts only.
+    logger.info(
+        json.dumps(
+            {
+                "event": "run_finished",
+                "run_id": run["run_id"],
+                "chat_id": run["chat_id"],
+                "status": outcome["status"],
+                "error": outcome.get("error"),
+                "compacted": outcome["compacted"],
+                "usage": outcome.get("usage"),
+                "learned": learned,
+            }
+        )
+    )
+    result = {"status": outcome["status"]}
+    if "error" in outcome:
+        result["error"] = outcome["error"].value
+    return result

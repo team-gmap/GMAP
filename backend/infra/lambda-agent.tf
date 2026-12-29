@@ -1,25 +1,16 @@
-# 主 agent 循环（Lambda Durable Functions，代码在 functions/agent/）。设计文档第 3 节。
-# 只由启动 Lambda 异步调用，走 live 别名。现在是 mock，以后归 David。
+# 主 agent（Lambda Durable Functions，代码在 src/gmap/handlers/agent_run.py）。设计文档第 3 节。
+# 一次 run = 一次 durable 执行 = 回答一条用户消息：必要时先压缩历史 → 调模型 → 存回复 → 交还对话 → 再学习用户的习惯。
+# 只由启动 Lambda 异步调用，走 live 别名。归 David。
 # Durable 只能在建函数时打开：改 durable_config 会删掉函数重建（连同版本和别名）。
-# Main agent loop on Lambda Durable Functions (code in functions/agent/). Design doc section 3.
-# Invoked only by the start Lambda, asynchronously, through the live alias. A mock for now; David owns it.
+# Main agent on Lambda Durable Functions (code in src/gmap/handlers/agent_run.py). Design doc section 3.
+# One run = one durable execution = one answer to one user message: compact the history if needed -> call the
+# model -> save the reply -> hand the chat back -> then learn the user's habits.
+# Invoked only by the start Lambda, asynchronously, through the live alias. David owns it.
 # Durable execution can only be turned on when a function is created: changing durable_config replaces the
 # function (with its versions and alias).
 
 locals {
   agent_function_name = "${local.name}-agent"
-}
-
-# ---------- 打包 / Package ----------
-
-# 只打包 functions/agent/ 里的文件，不装依赖：mock 只用运行时自带的 boto3 和 Durable SDK。
-# Zips functions/agent/ as is, no dependencies installed: the mock only uses boto3 and the durable SDK that
-# come with the runtime.
-data "archive_file" "agent" {
-  type        = "zip"
-  source_dir  = "${path.module}/../functions/agent"
-  output_path = "${path.module}/build/agent.zip"
-  excludes    = ["__pycache__"]
 }
 
 # ---------- 日志 / Logs ----------
@@ -45,18 +36,31 @@ resource "aws_iam_role_policy_attachment" "agent_durable" {
   policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicDurableExecutionRolePolicy"
 }
 
-# 只能读、改这张表里的 item（读 run 记录、写结果），不能建、不能删。
-# Only read and update items in this table (load the run, write the result); no put, no delete.
+# 这张表：读对话、写回复和摘要、更新 run；学习用户习惯时写和删笔记。KMS 只能解密，且只在调用模型的 step 里用。
+# The table: read the chat, write replies and summaries, update the run; write and delete notes about the user.
+# KMS decrypt only, used only inside the step that calls the model.
 data "aws_iam_policy_document" "agent" {
   statement {
-    sid       = "RunRecords"
-    actions   = ["dynamodb:GetItem", "dynamodb:UpdateItem"]
+    sid = "ChatsRunsAndNotes"
+    actions = [
+      "dynamodb:GetItem",
+      "dynamodb:PutItem",
+      "dynamodb:UpdateItem",
+      "dynamodb:DeleteItem",
+      "dynamodb:Query",
+    ]
     resources = [aws_dynamodb_table.main.arn]
+  }
+
+  statement {
+    sid       = "DecryptModelKeys"
+    actions   = ["kms:Decrypt"]
+    resources = [aws_kms_key.secrets.arn]
   }
 }
 
 resource "aws_iam_role_policy" "agent" {
-  name   = "run-records"
+  name   = "chats-runs-notes-and-keys"
   role   = aws_iam_role.agent.id
   policy = data.aws_iam_policy_document.agent.json
 }
@@ -66,12 +70,15 @@ resource "aws_iam_role_policy" "agent" {
 resource "aws_lambda_function" "agent" {
   function_name    = local.agent_function_name
   role             = aws_iam_role.agent.arn
+  description      = "Answers one chat message, then learns from it. Durable: checkpoints each step."
   runtime          = "python3.14" # Durable 只支持 python3.13 / 3.14 / durable needs python3.13 or 3.14
-  handler          = "app.handler"
-  filename         = data.archive_file.agent.output_path
-  source_code_hash = data.archive_file.agent.output_base64sha256
-  memory_size      = 256
-  timeout          = 300 # 每次实际运行（两次暂停之间）最长 5 分钟 / each run between pauses, max 900
+  handler          = "gmap.handlers.agent_run.handler"
+  filename         = local.lambda_package # 见 lambda-api.tf / see lambda-api.tf
+  source_code_hash = filebase64sha256(local.lambda_package)
+  memory_size      = 512
+  # 每次实际运行（两次暂停之间）最长 15 分钟（上限）：给很长的回复和很长对话的摘要留时间。
+  # Each run between pauses may take 15 minutes (the maximum): room for a long answer or a summary of a long chat.
+  timeout = 900
 
   # 每次改代码都发布一个新的编号版本；live 别名跟着指向它。暂停中的执行留在它开始时的版本上。
   # Every code change publishes a new numbered version and live follows it. Paused executions stay on the
@@ -85,7 +92,11 @@ resource "aws_lambda_function" "agent" {
 
   environment {
     variables = {
-      TABLE_NAME = aws_dynamodb_table.main.name
+      TABLE_NAME         = aws_dynamodb_table.main.name
+      KMS_KEY_ID         = aws_kms_key.secrets.key_id
+      DEEPSEEK_MODEL     = var.deepseek_model
+      COMPACT_AT_TOKENS  = tostring(var.compact_at_tokens)
+      KEEP_RECENT_TOKENS = tostring(var.keep_recent_tokens)
     }
   }
 

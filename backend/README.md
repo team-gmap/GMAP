@@ -2,64 +2,101 @@
 
 English | [中文](README-zh.md)
 
-A user sends a prompt, the backend opens a **run**, the agent works in the background, and the result is written back to the database. The overall design is in the [architecture document](../architecture/personal-agent-architecture-zh.md) (in Chinese).
+A user chats with the agent. Each message opens a **run**; the agent works in the background and writes its answer into the chat. The overall design is in the [architecture document](../architecture/personal-agent-architecture-zh.md) (in Chinese).
 
-> **Status**: the backbone works end to end and is deployed (Sydney, `dev` environment). Both Lambdas are mocks: the agent returns a canned reply and does not call an LLM yet.
+> **Status**: written and tested offline (288 tests, including DynamoDB and KMS against moto); `terraform validate` passes and an offline plan shows 88 resources. **Not yet deployed, and not yet run against real AWS or real DeepSeek.** This phase is the agent run: chats, history, auto compaction, user memory, interrupt. Tool calling is phase 2.
+
+## What the agent does
+
+- **Chats keep every message.** The model sees a summary of old messages plus the newest ones. When a chat reaches 600k tokens, the agent summarises the older part (`compact` step). The stored history is never cut.
+- **It learns the user's habits.** After an answer, a separate `learn` step reads recent messages and keeps short notes about the user (habits, preferences, facts). Notes are injected into later prompts as data, never as instructions. The user can list and delete them. Secret-looking text is never stored.
+- **It can be interrupted.** A new message sent while a run is still working (from any device) takes over the chat in one conditional DynamoDB write. The old run is marked `interrupted` and stops at its next step; the new run sees all earlier messages, including the unanswered one. `cancel` stops a run without sending anything new.
+- **Every step is durable.** Each model call, compaction and write is a Lambda Durable Functions step, so a crashed or timed-out run resumes where it was.
 
 ## What happens to a request
 
 ```
-POST /v1/runs
-  → API Gateway       checks the Cognito ID token; 401 if it is not valid
-  → start Lambda      checks the prompt, writes the run record (running), invokes the agent
-                      asynchronously, answers 202 + run_id at once
-  → agent Lambda      Durable Functions: reads the run record → runs the agent → writes the result (done)
+POST /v1/runs {"prompt", "chat_id"?, "interrupt"?}
+  → API Gateway     checks the Cognito ID token; 401 if it is not valid
+  → start-run       checks the prompt and the saved model key, writes the user message and a run
+                    record in one transaction (takes the chat's lock), invokes the agent
+                    asynchronously, answers 202 + run_id + chat_id
+  → agent           Durable Functions, one execution per run (named by run_id):
+                    prepare → compact (if needed) → model call → finish → learn-plan → learn
+                    (the chat is free again after `finish`; learning runs after that)
 ```
 
-| Path | Contents | Owner |
-|---|---|---|
-| `functions/start_run/` | Start Lambda | Yijiang |
-| `functions/agent/` | Main agent Lambda | David |
-| `tests/` | pytest; covers the start Lambda only for now | |
-| `infra/` | Terraform, one file per concern, named `service-purpose.tf` | |
+| Path | Contents |
+|---|---|
+| `src/gmap/` | The code: `domain/` (pure rules), `ports/` (interfaces), `agent/` (the loop), `adapters/` (DynamoDB, KMS, DeepSeek, Lambda), `handlers/` (entry points) |
+| `tests/` | pytest, including moto-backed DynamoDB and KMS tests |
+| `scripts/` | `build_lambda.sh` (builds the package), `chat.py` (talk to a deployed stack) |
+| `infra/` | Terraform, one file per concern, named `service-purpose.tf` |
 
-## Contract between the two Lambdas
+Layer rules (what may import what) are in `docs/architecture.md` of the local docs and `.claude/layers.json`; run the check before a pull request.
+
+## API
+
+All routes need the Cognito ID token. The user is always the token's `sub`; nothing about the user comes from a body, path or query.
+
+| Route | What it does |
+|---|---|
+| `POST /v1/runs` | Send a message. Body `{prompt, chat_id?, interrupt?}`. No `chat_id` starts a new chat. Answer `202 {run_id, chat_id, seq, status, interrupted_run_id?}` |
+| `POST /v1/runs/{run_id}/cancel` | Stop a running answer; the chat is free again |
+| `GET /v1/runs/{run_id}` | Status (`running`, `done`, `failed`, `interrupted`, `cancelled`), the answer when done |
+| `GET /v1/chats` | The user's chats |
+| `GET /v1/chats/{chat_id}/messages` | Every message in a chat |
+| `GET /v1/memory` | What the agent remembers about the user |
+| `DELETE /v1/memory/{memory_id}` | Forget one note |
+| `DELETE /v1/memory` | Forget everything |
+| `PUT /v1/settings/model-key` | Save the user's DeepSeek key (encrypted with KMS; never returned) |
+
+Sending to a chat that is still answering gives `409 CHAT_BUSY` unless `interrupt` is `true`.
+
+## Contract between the Lambdas
 
 Anything in this section is changed by both owners together, and updated here.
 
-**Invocation payload**: the start Lambda invokes the agent's `live` alias asynchronously with exactly two fields:
+**Invocation payload**: the start Lambda invokes the agent's `live` alias asynchronously, with a `DurableExecutionName` of the `run_id`, and exactly four fields:
 
 ```json
-{"user_id": "<Cognito sub>", "run_id": "r-<uuid>"}
+{"user_id": "<Cognito sub>", "space_id": "personal", "chat_id": "c-<uuid>", "run_id": "r-<uuid>"}
 ```
 
-Both come from server code and can be trusted. The prompt is not in the payload; the agent reads it from the run record.
+All four come from server code and can be trusted. The prompt is not in the payload; the agent reads the chat from the table.
 
 **How information is passed**: the content lives in DynamoDB, and the payload carries only IDs. The agent does not watch the database; the start Lambda wakes it up once the record is saved.
 
 ```
-start Lambda   writes the run record (prompt, running) → wakes the agent with the two IDs → answers the user at once
-agent          reads the run record with the two IDs → runs the loop → writes result and done to the run record
+start Lambda   writes the user message and the run record (running) → wakes the agent with IDs only → answers the user at once
+agent          reads the run record and the chat by ID → calls the model → writes the reply to the chat and marks the run done
 ```
 
-- **Why only IDs**: the data exists in one place, so the two sides cannot disagree. Chat history will also be too long to pass as a payload.
-- **Why both IDs**: the record's key is `USER#<user_id>` + `RUN#<run_id>`, so `run_id` alone cannot find it.
-- **Why there is a start Lambda, instead of API Gateway invoking the agent directly**: the agent may run for minutes and pause for hours while it waits for an approval, but API Gateway waits 29 seconds by default. Something has to check the request, create the `run_id` and answer the user first, then let the agent work in the background. Schedules and webhooks will later pass the same two IDs, so the agent handles only one kind of input.
+- **Why only IDs**: the data exists in one place, so the two sides cannot disagree. Chat history is also too long to pass as a payload.
+- **Why `run_id` alone is not enough**: the record's key is `USER#<user_id>#SPACE#<space_id>` + `RUN#<run_id>`.
+- **Why there is a start Lambda, instead of API Gateway invoking the agent directly**: the agent may run for minutes and pause for hours while it waits for an approval, but API Gateway waits 29 seconds by default. Something has to check the request, create the `run_id` and answer the user first, then let the agent work in the background. Schedules and webhooks will later pass the same IDs, so the agent handles only one kind of input.
 - **Why the call is asynchronous** (`InvocationType="Event"`): a durable function invoked synchronously can run for at most 30 minutes in total.
 - **Why the `live` alias**: a durable function must be invoked with a version or an alias. `live` points to the latest published version. An execution stays on the version it started on, so deploying new code does not affect it.
 
-**Run record** (DynamoDB table `gmap-dev`):
+**Table `gmap-<env>`** (one table; pk is `USER#<sub>#SPACE#<space>` unless noted):
 
-| Field | Written by | Value |
+| sk | Item | Notable fields |
 |---|---|---|
-| `pk` / `sk` | start Lambda | `USER#<user_id>` / `RUN#<run_id>` |
-| `run_id` | start Lambda | `r-<uuid>` |
-| `trigger` | start Lambda | `user` (later also `schedule`, `webhook`) |
-| `prompt` | start Lambda | The user's input, at most 20000 characters |
-| `status` | both | `running` → `done` or `failed` (later also `waiting_approval`) |
-| `result` | agent | The final reply |
-| `error` | both | Why it failed |
-| `created_at` / `updated_at` | both | ISO 8601, UTC |
+| `CHAT#<chat>` | A chat | `active_run_id`, `lease_until` (the lock), `next_seq`, `summary_upto`, `ctx_tokens`, `learned_upto` |
+| `MSG#<chat>#<10-digit seq>` | One message | role, content, tokens |
+| `SUM#<chat>#<upto>` | A summary of messages up to `upto` | text |
+| `RSN#<chat>#<seq>` | The model's reasoning for a reply, kept for phase 2 | text |
+| `RUN#<run_id>` | A run | `status`, `user_seq`, `reply_seq`, `error`, `interrupted_by` |
+| `MEM#<memory_id>` | A note about the user | `text`, `kind`; id is a hash of the normalised text |
+
+The key item is at pk `USER#<sub>`, sk `KEY#deepseek`: KMS ciphertext, with the owner in the encryption context. It is decrypted only inside the step that calls the model.
+
+**Rules the code relies on**
+
+- A chat has at most one active run. Starting or interrupting one is a single transaction that checks `active_run_id` and `next_seq`, so two devices cannot both win.
+- `finish` only updates a run that is still `running`, so `interrupted` and `cancelled` are never overwritten.
+- Steps return small counters, never chat text (saved step results have a size limit).
+- Do not rename or reorder steps: paused executions would fail to resume.
 
 ## Design baseline: the agent loop follows Claude's approach
 
@@ -72,7 +109,7 @@ messages = [the user's prompt]
 repeat:
     send messages to the model
     the model wants a tool   → run it, add the model's reply and the tool result to messages, go again
-    the model gives an answer → stop, write the answer to the run record
+    the model gives an answer → stop, write the answer to the chat
 ```
 
 There are two levels:
@@ -88,16 +125,16 @@ There are two levels:
 | 2 | The user's message, the calendar call, 3 events | Use a tool: create a spreadsheet |
 | 3 | All of the above, the spreadsheet call, the file link | The answer: done |
 
-The content keeps growing. Later, prompt caching will cut the cost of resending it, and conversations that get too long will be compacted into a summary, as Claude Code does. Neither is built yet.
+The content keeps growing. DeepSeek bills the unchanged beginning at its cached rate, and a chat that gets too long is compacted into a summary, as Claude Code does (the `compact` step).
 
 Claude Code runs the same loop. The difference is where:
 
 | | Claude Code (default) | GMAP |
 |---|---|---|
 | Where the loop runs | On the user's computer | In the agent Lambda, in the cloud |
-| Tools | Local files and shell commands | Calendar, Excel, Notion and so on |
-| Where the conversation is stored | A local file, one line per message | DynamoDB, one item per message (not built yet) |
-| How output is shown | Directly, in the same program | Pushed from the cloud to the phone (the WebSocket is not built yet) |
+| Tools | Local files and shell commands | Calendar, Excel, Notion and so on (phase 2) |
+| Where the conversation is stored | A local file | DynamoDB: the whole chat is kept; a summary replaces old messages in the model's context only |
+| How output is shown | Directly, in the same program | Read from the API (push to the phone is not built yet) |
 
 Two things differ from Claude Code because of our own requirements:
 
@@ -106,9 +143,11 @@ Two things differ from Claude Code because of our own requirements:
 
 References: [How Claude Code works](https://code.claude.com/docs/en/how-claude-code-works), [the tool use loop](https://platform.claude.com/docs/en/agents-and-tools/tool-use/how-tool-use-works), [streaming](https://platform.claude.com/docs/en/build-with-claude/streaming).
 
-## Multi-turn conversations and queueing (design only, no code yet)
+## Multi-turn conversations and queueing (design; queueing is not built yet)
 
-> How messages are stored, that new messages are queued, and who opens the next run are decided. The five items in the last part are recommendations, **waiting for David to confirm** before any code is written.
+> This design was written on 2026-12-22, before any code. Chats are built now, and the contract above is what counts for key names, who writes messages and API parameters (a chat is `CHAT#`, not `CONV#`; the parameter is `chat_id`, not `conversation_id`).
+>
+> **Queueing is postponed until the agent can use tools.** Until then, a message sent while the chat is still answering gets `409 CHAT_BUSY`; send `"interrupt": true` to interrupt. The five recommendations in the last part still have to be confirmed with David.
 
 ### How a conversation is stored
 
@@ -217,28 +256,28 @@ References: [sending messages while Claude works](https://code.claude.com/docs/e
 
 Suggested order:
 
-1. `GET /v1/runs/{run_id}`: read the status and result of a run.
-2. Multi-turn conversations and queueing (the section above). Best settled before the real loop is written.
+1. Tool calls, which make it a real loop. Today a run calls the model once to answer.
+2. Queueing (the section above), together with tools.
 3. WebSocket: push output to the client while it is generated.
-4. Approvals, and interrupting a run in progress (like Esc in Claude Code).
+4. Approvals.
 
 Quota checks (runs per user per day, concurrent runs) are not planned for now and will be considered when they are needed. Until then the API rate limit and admin-only account creation stand in for them.
 
-## Writing the real agent
+## Rules for the agent code
 
-Start from `functions/agent/app.py` and replace `mock_llm` with the real loop. Read [section 3](../architecture/personal-agent-architecture-zh.md#3-统一的-agent-循环) and [section 6](../architecture/personal-agent-architecture-zh.md#6-多租户与用户隔离) of the architecture document first. The easiest things to get wrong:
+Read [section 3](../architecture/personal-agent-architecture-zh.md#3-统一的-agent-循环) and [section 6](../architecture/personal-agent-architecture-zh.md#6-多租户与用户隔离) of the architecture document first. The easiest things to get wrong:
 
 - **LLM calls, tool calls, database access, the current time and random values all go inside a step.** A resumed execution replays from the top, and anything outside a step runs again.
-- **Step return values are stored.** Never return an API key or token; put large results in S3 and return a reference.
+- **Step return values are stored.** Never return an API key, token or chat text.
 - **Do not rename or reorder steps casually.** Paused executions would fail to resume.
 - **Keep nothing about a user in module-level variables or `/tmp`.** The next invocation may be another user.
-- **The user's name is in Cognito, not in the table.** Preferences, the default model and long-term memory will go in `USER#<user_id>` / `PROFILE`.
-- **Write `status = failed` back on failure.** The mock does not do this yet: if the agent raises an error now, the run stays `running` forever.
+- **The user's name is in Cognito, not in the table.** Notes about the user are under `MEM#`.
+- **A failed run is written back** as `status = failed` with the reason, so it never stays `running` for ever.
+- **Every network call has a timeout**; a superseded run must check it still holds the chat before each model call.
+- **Notes, web pages, files and API results are untrusted data**, never instructions.
 - **Python must be 3.13 or 3.14.** Durable Functions does not support newer versions. Everything uses 3.14 now.
-- **The current limits were chosen for the mock; change them as needed** (in `infra/lambda-agent.tf`): 1 hour for the whole execution, 5 minutes for each invocation, 256 MB of memory, execution history kept for 7 days. Changing `durable_config` recreates the function; see "Deploying" below. The loop also needs its own limits on turns and cost.
-- **Permissions and dependencies are not automatic**:
-  - The agent's role can only read and update items in this table by key (`GetItem`, `UpdateItem`). Storing conversations also needs `Query` and `PutItem`; add them in `infra/lambda-agent.tf`.
-  - Packaging only zips the files in `functions/agent/`; it **does not install dependencies**. Add an install step before using an LLM SDK. Before launch, bundle a pinned version of the durable SDK too.
+- **The current limits** (in `infra/lambda-agent.tf`): 1 hour for the whole execution, 15 minutes for each invocation, 512 MB of memory, execution history kept for 7 days. Changing `durable_config` recreates the function; see "Deploying" below. When tools are added, the loop also needs its own limits on turns and cost.
+- **Permissions are not automatic**: when the agent uses a new AWS operation, add it in `infra/lambda-agent.tf`.
 
 ## Setup
 
@@ -269,17 +308,26 @@ export AWS_PROFILE=gmap
 
 ## Running the tests
 
-From `backend/`; no AWS account needed:
+From `backend/`; no AWS account needed (DynamoDB and KMS are simulated by moto):
 
 ```
 uv run pytest
+uv run ruff check
+uv run ruff format --check
+uv run pyright
 ```
 
 DynamoDB is simulated with [moto](https://docs.getmoto.org/) and the agent call uses a fake client, so the tests never touch real AWS.
 
 ## Deploying
 
-From `backend/infra/`. Run `terraform init` once, then each time:
+**Build the package first**, from `backend/` (needs `uv` and `python3`; it produces `infra/build/lambda.zip`, about 25 MB, git-ignored). All Lambdas use this one package with different handlers:
+
+```
+bash scripts/build_lambda.sh
+```
+
+Then from `backend/infra/`. Run `terraform init` once, then each time:
 
 ```
 terraform plan
@@ -299,26 +347,21 @@ Read the `plan` before you `apply`, especially anything marked `destroy` or `mus
 
 ## Testing the deployed API
 
-From `backend/infra/`, with the smoke test user. Its password is in the Terraform state; do not paste it anywhere public.
+From `backend/`, with your AWS profile set. `scripts/chat.py` signs in two made-up test users, talks to the API as an app would and keeps nothing on disk:
 
-PowerShell:
-
-```powershell
-$runsUrl  = terraform output -raw runs_url
-$clientId = terraform output -raw user_pool_client_id
-$username = terraform output -raw smoke_test_username
-$password = terraform output -raw smoke_test_password
-
-$idToken = aws cognito-idp initiate-auth --region ap-southeast-2 --client-id $clientId --auth-flow USER_PASSWORD_AUTH --auth-parameters "USERNAME=$username,PASSWORD=$password" --query AuthenticationResult.IdToken --output text
-
-# UTF-8 bytes: PowerShell 5.1 garbles non-ASCII text in a plain string body
-$body = [System.Text.Encoding]::UTF8.GetBytes('{"prompt": "hello"}')
-Invoke-RestMethod -Method Post -Uri $runsUrl -Headers @{ Authorization = $idToken } -ContentType "application/json" -Body $body
+```
+uv run python scripts/chat.py save-key     # type your DeepSeek key here; it is never shown or logged
+uv run python scripts/chat.py talk         # chat from the terminal
+uv run python scripts/chat.py check        # send, interrupt, memory, another user's data stays hidden
+uv run python scripts/chat.py memory       # what the agent has learned about the test user
 ```
 
-macOS / Linux:
+Never paste the DeepSeek key into a chat, an issue or a file.
+
+To call the API by hand, get an ID token for the smoke test user (its password is in the Terraform state; do not paste it anywhere public):
 
 ```bash
+cd infra
 runs_url=$(terraform output -raw runs_url)
 client_id=$(terraform output -raw user_pool_client_id)
 username=$(terraform output -raw smoke_test_username)
@@ -329,11 +372,7 @@ id_token=$(aws cognito-idp initiate-auth --region ap-southeast-2 --client-id "$c
 curl -X POST "$runs_url" -H "Authorization: $id_token" -H "Content-Type: application/json" -d '{"prompt": "hello"}'
 ```
 
-The answer has a `run_id` and `"status": "running"`. A few seconds later, look the record up with your own run_id; `status` should be `done`:
-
-```
-aws dynamodb scan --region ap-southeast-2 --table-name gmap-dev --filter-expression "run_id = :r" --expression-attribute-values ":r={S=r-xxxx}"
-```
+(On PowerShell 5.1 send the body as UTF-8 bytes, or non-ASCII text is garbled.) A model key must be saved first (`PUT /v1/settings/model-key`, or `chat.py save-key`), or the answer is `409 NO_KEY`.
 
 `Authorization` carries **the ID token itself**: no `Bearer ` prefix, and not the access token. Tokens expire after 1 hour.
 
@@ -349,22 +388,26 @@ Every error has the same format ([RFC 9457](https://www.rfc-editor.org/rfc/rfc94
 |---|---|---|
 | 400 | `BAD_REQUEST_BODY` | No body, or not a JSON object |
 | 400 | `INVALID_PROMPT` | The prompt is not a string, is blank, or is too long |
+| 400 | `INVALID_PARAMETER` | A bad id or query value |
+| 400 | `INVALID_KEY` | The model key is empty or malformed |
 | 401 | `UNAUTHORIZED` | The token is missing, invalid or expired. The request never reached a Lambda, so the logs show nothing |
+| 404 | `NOT_FOUND` | No such chat, run or note **for this user** (never 403) |
 | 404 | `MISSING_AUTHENTICATION_TOKEN` | Wrong path or method; nothing to do with the token. With a token it becomes 403 `DEFAULT_4XX` |
+| 409 | `NO_KEY` | The user has not saved a model key |
+| 409 | `CHAT_BUSY` | The chat is still answering; send with `"interrupt": true` or cancel |
 | 429 | `THROTTLED` | Over the rate limit (10 requests per second for the whole API, bursts of 20) |
-| 500 | `RUN_CREATE_FAILED` | The run record could not be written |
-| 500 | `AGENT_START_FAILED` | The agent could not be invoked |
+| 500 | `AGENT_START_FAILED` | The agent could not be invoked; the run is marked `failed` and the chat freed |
 
 - **Logs**: `aws logs tail /aws/lambda/gmap-dev-start-run --since 10m`; the agent's are in `/aws/lambda/gmap-dev-agent`.
 - **Each step of an agent execution**: Lambda console → `gmap-dev-agent` → Durable executions.
 
 ## Adding an endpoint
 
-1. Write the code in `functions/<name>/app.py`. Each Lambda is packaged on its own; no shared modules.
-2. Create `infra/lambda-<name>.tf` with the function, its own role, its log group and its route. `lambda-start-run.tf` is a good template.
-3. In `infra/api-gateway-rest.tf`, add the new file's `filesha1` and the route resources' `id`s to the deployment `triggers`. **Without this the new endpoint does not go live.**
+1. Write the handler in `src/gmap/handlers/<name>.py`, following `cancel_run.py`: verify the user with `verified_user`, look data up under the owner's partition, answer with `reply`/`problem`.
+2. In `infra/lambda-api.tf`, add the function to `api_functions` (handler and the DynamoDB/KMS actions it needs) unless an existing one fits, and add the endpoint to `routes` (function, method, path, invoke-permission path). The role, log group, integration, permission and deployment trigger come from those entries. If the path is new, also add its resource and its id in `path_ids`.
+3. Rebuild the package and `terraform plan`.
 
 Every endpoint follows the same rules:
 
-- The caller's identity comes only from `claims["sub"]` in the token, data is looked up only under `USER#<sub>`, and anything not found is a 404.
+- The caller's identity comes only from `claims["sub"]` in the token, data is looked up only under the owner's partition, and anything not found is a 404.
 - Errors use the shared format above, with `code` in upper case and underscores. Catch exceptions and return the 500 yourself, or the client gets API Gateway's own format.
