@@ -30,7 +30,7 @@ POST /v1/runs {"prompt", "chat_id"?, "interrupt"?}
 | `src/gmap/` | 代码：`domain/`（纯规则）、`ports/`（接口）、`agent/`（循环）、`adapters/`（DynamoDB、KMS、DeepSeek、Lambda）、`handlers/`（入口） |
 | `tests/` | pytest，包含用 moto 的 DynamoDB 和 KMS 测试 |
 | `scripts/` | `build_lambda.sh`（打包）、`chat.py`（和已部署的环境对话） |
-| `infra/` | Terraform，一个文件管一类资源，按「服务-用途.tf」命名 |
+| `infra/` | Terraform，一个文件管一类资源；命名规则见 [infra/README-zh.md](infra/README-zh.md) |
 
 分层规则（谁可以引用谁）在本地文档 `docs/architecture.md` 和 `.claude/layers.json` 里，提 pull request 前先跑检查。
 
@@ -275,8 +275,8 @@ agent         写完结果，发现还有待处理的消息
 - **每个网络调用都要设超时**；被取代的 run 在每次调模型前，要先确认自己还持有这个对话。
 - **笔记、网页、文件、API 返回的内容都是不可信的数据**，不是指令。
 - **Python 只能用 3.13 或 3.14**，Durable Functions 不支持更新的版本。现在统一用 3.14。
-- **现在的上限**（在 `infra/lambda-agent.tf`）：整次执行 1 小时，单次运行 15 分钟，内存 512 MB，执行记录保留 7 天。改 `durable_config` 会重建函数，见下面的“部署”。加工具时，循环里还要自己加最大轮次和最大花费。
-- **权限要自己加**：agent 用到新的 AWS 操作时，写在 `infra/lambda-agent.tf`。
+- **现在的上限**（在 `infra/lambda-agent-run.tf`）：整次执行 1 小时，单次运行 15 分钟，内存 512 MB，执行记录保留 7 天。改 `durable_config` 会重建函数，见下面的“部署”。加工具时，循环里还要自己加最大轮次和最大花费。
+- **权限要自己加**：agent 用到新的 AWS 操作时，写在 `infra/lambda-agent-run.tf`。
 
 ## 准备环境
 
@@ -338,7 +338,7 @@ terraform apply
 - **state 是两个人共用的**，存在 S3，同一时间只有一个人能 `apply`。先拉最新代码再部署，否则会把对方的改动撤掉。
 - **改这几项会删掉重建**：
   - `cognito-users.tf` 里的登录方式和大小写设置，所有账号都会没了；
-  - `lambda-agent.tf` 里的 `durable_config`，函数的旧版本和执行记录会没了。
+  - `lambda-agent-run.tf` 里的 `durable_config`，函数的旧版本和执行记录会没了。
 - **API Gateway 的改动要过一会儿才生效**，部署后隔半分钟再测。
 - **现在只有一套 `dev` 环境**，资源名都以 `gmap-dev` 开头。快正式上线时再加 `prod`。
 - **给 Terraform 资源改名用 `moved` 块**，不用 `terraform state mv`，这样在 `plan` 里就能看到。
@@ -397,13 +397,13 @@ curl -X POST "$runs_url" -H "Authorization: $id_token" -H "Content-Type: applica
 | 429 | `THROTTLED` | 超过限流（整个 API 每秒 10 次、突发 20 次） |
 | 500 | `AGENT_START_FAILED` | 调用 agent 失败；run 被标为 `failed`，对话恢复空闲 |
 
-- **看日志**：`aws logs tail /aws/lambda/gmap-dev-start-run --since 10m`，agent 的是 `/aws/lambda/gmap-dev-agent`。
-- **看 agent 每一步的执行**：Lambda 控制台 → `gmap-dev-agent` → Durable executions。
+- **看日志**：`aws logs tail /aws/lambda/gmap-dev-start-run --since 10m`，agent 的是 `/aws/lambda/gmap-dev-agent-run`。
+- **看 agent 每一步的执行**：Lambda 控制台 → `gmap-dev-agent-run` → Durable executions。
 
 ## 加一个接口
 
 1. 在 `src/gmap/handlers/<名字>.py` 写 handler，照着 `cancel_run.py` 写：用 `verified_user` 验证用户，只在所有者的分区下查数据，用 `reply` / `problem` 返回。
-2. 在 `infra/lambda-api.tf` 里，除非已有的函数合适，否则往 `api_functions` 加一个函数（handler 和它需要的 DynamoDB / KMS 权限），再往 `routes` 加这个接口（函数、方法、路径、调用权限的路径）。角色、日志组、集成、调用权限和 deployment trigger 都由这些条目生成。路径是新的，还要加路径资源和 `path_ids` 里的 id。
+2. 在 `infra/lambda-api.tf` 里，除非已有的函数合适，否则往 `api_functions` 加一个函数（handler、策略名 `policy_name` 和它需要的 DynamoDB / KMS 权限），再往 `routes` 加这个接口（函数、方法、路径、调用权限的路径）。角色、日志组、集成、调用权限和 deployment trigger 都由这些条目生成。路径是新的，还要加路径资源和 `path_ids` 里的 id。
 3. 重新打包，再 `terraform plan`。
 
 每个接口都要遵守：

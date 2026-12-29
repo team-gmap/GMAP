@@ -10,36 +10,36 @@
 # function (with its versions and alias).
 
 locals {
-  agent_function_name = "${local.name}-agent"
+  agent_run_function_name = "${local.name}-agent-run"
 }
 
 # ---------- 日志 / Logs ----------
 
 # 自己建日志组，才能设保留天数（Lambda 自动建的永不过期）。
 # Created here so it has a retention period (the one Lambda creates by itself never expires).
-resource "aws_cloudwatch_log_group" "agent" {
-  name              = "/aws/lambda/${local.agent_function_name}"
+resource "aws_cloudwatch_log_group" "agent_run" {
+  name              = "/aws/lambda/${local.agent_run_function_name}"
   retention_in_days = var.log_retention_days
 }
 
 # ---------- 角色：只给 agent 自己要的权限 / Role: only what the agent needs ----------
 
-resource "aws_iam_role" "agent" {
-  name               = local.agent_function_name
+resource "aws_iam_role" "agent_run" {
+  name               = local.agent_run_function_name
   assume_role_policy = data.aws_iam_policy_document.lambda_assume_role.json
 }
 
 # Durable 的存档权限（lambda:CheckpointDurableExecution、lambda:GetDurableExecutionState）加上写日志。
 # Durable checkpoint permissions (lambda:CheckpointDurableExecution, lambda:GetDurableExecutionState) plus logs.
-resource "aws_iam_role_policy_attachment" "agent_durable" {
-  role       = aws_iam_role.agent.name
+resource "aws_iam_role_policy_attachment" "agent_run_durable" {
+  role       = aws_iam_role.agent_run.name
   policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicDurableExecutionRolePolicy"
 }
 
 # 这张表：读对话、写回复和摘要、更新 run；学习用户习惯时写和删笔记。KMS 只能解密，且只在调用模型的 step 里用。
 # The table: read the chat, write replies and summaries, update the run; write and delete notes about the user.
 # KMS decrypt only, used only inside the step that calls the model.
-data "aws_iam_policy_document" "agent" {
+data "aws_iam_policy_document" "agent_run" {
   statement {
     sid = "ChatsRunsAndNotes"
     actions = [
@@ -59,17 +59,17 @@ data "aws_iam_policy_document" "agent" {
   }
 }
 
-resource "aws_iam_role_policy" "agent" {
+resource "aws_iam_role_policy" "agent_run" {
   name   = "chats-runs-notes-and-keys"
-  role   = aws_iam_role.agent.id
-  policy = data.aws_iam_policy_document.agent.json
+  role   = aws_iam_role.agent_run.id
+  policy = data.aws_iam_policy_document.agent_run.json
 }
 
 # ---------- 函数 / Function ----------
 
-resource "aws_lambda_function" "agent" {
-  function_name    = local.agent_function_name
-  role             = aws_iam_role.agent.arn
+resource "aws_lambda_function" "agent_run" {
+  function_name    = local.agent_run_function_name
+  role             = aws_iam_role.agent_run.arn
   description      = "Answers one chat message, then learns from it. Durable: checkpoints each step."
   runtime          = "python3.14" # Durable 只支持 python3.13 / 3.14 / durable needs python3.13 or 3.14
   handler          = "gmap.handlers.agent_run.handler"
@@ -101,16 +101,16 @@ resource "aws_lambda_function" "agent" {
   }
 
   depends_on = [
-    aws_cloudwatch_log_group.agent,
-    aws_iam_role_policy_attachment.agent_durable,
+    aws_cloudwatch_log_group.agent_run,
+    aws_iam_role_policy_attachment.agent_run_durable,
   ]
 }
 
 # 启动 Lambda 只调这个别名，不调 $LATEST：别名在调用那一刻解析成编号版本，执行之后一直固定在那个版本上。
 # The start Lambda only invokes this alias, never $LATEST: the alias resolves to a numbered version when the
 # call starts, and the execution stays on that version.
-resource "aws_lambda_alias" "agent_live" {
+resource "aws_lambda_alias" "agent_run_live" {
   name             = "live"
-  function_name    = aws_lambda_function.agent.function_name
-  function_version = aws_lambda_function.agent.version
+  function_name    = aws_lambda_function.agent_run.function_name
+  function_version = aws_lambda_function.agent_run.version
 }

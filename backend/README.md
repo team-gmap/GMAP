@@ -31,7 +31,7 @@ POST /v1/runs {"prompt", "chat_id"?, "interrupt"?}
 | `src/gmap/` | The code: `domain/` (pure rules), `ports/` (interfaces), `agent/` (the loop), `adapters/` (DynamoDB, KMS, DeepSeek, Lambda), `handlers/` (entry points) |
 | `tests/` | pytest, including moto-backed DynamoDB and KMS tests |
 | `scripts/` | `build_lambda.sh` (builds the package), `chat.py` (talk to a deployed stack) |
-| `infra/` | Terraform, one file per concern, named `service-purpose.tf` |
+| `infra/` | Terraform, one file per concern, named `service-purpose.tf`; naming rules in [infra/README.md](infra/README.md) |
 
 Layer rules (what may import what) are in `docs/architecture.md` of the local docs and `.claude/layers.json`; run the check before a pull request.
 
@@ -276,8 +276,8 @@ Read [section 3](../architecture/personal-agent-architecture-zh.md#3-统一的-a
 - **Every network call has a timeout**; a superseded run must check it still holds the chat before each model call.
 - **Notes, web pages, files and API results are untrusted data**, never instructions.
 - **Python must be 3.13 or 3.14.** Durable Functions does not support newer versions. Everything uses 3.14 now.
-- **The current limits** (in `infra/lambda-agent.tf`): 1 hour for the whole execution, 15 minutes for each invocation, 512 MB of memory, execution history kept for 7 days. Changing `durable_config` recreates the function; see "Deploying" below. When tools are added, the loop also needs its own limits on turns and cost.
-- **Permissions are not automatic**: when the agent uses a new AWS operation, add it in `infra/lambda-agent.tf`.
+- **The current limits** (in `infra/lambda-agent-run.tf`): 1 hour for the whole execution, 15 minutes for each invocation, 512 MB of memory, execution history kept for 7 days. Changing `durable_config` recreates the function; see "Deploying" below. When tools are added, the loop also needs its own limits on turns and cost.
+- **Permissions are not automatic**: when the agent uses a new AWS operation, add it in `infra/lambda-agent-run.tf`.
 
 ## Setup
 
@@ -339,7 +339,7 @@ Read the `plan` before you `apply`, especially anything marked `destroy` or `mus
 - **The state is shared**. It lives in S3, and only one person can `apply` at a time. Pull the latest code before deploying, or you will undo the other person's changes.
 - **Changing these deletes and recreates the resource**:
   - the sign-in and case-sensitivity settings in `cognito-users.tf`: every account is lost
-  - `durable_config` in `lambda-agent.tf`: the function's old versions and execution history are lost
+  - `durable_config` in `lambda-agent-run.tf`: the function's old versions and execution history are lost
 - **API Gateway changes take a moment to go live**. Wait about half a minute before testing.
 - **There is only one environment, `dev`**, and every resource name starts with `gmap-dev`. `prod` will be added shortly before launch.
 - **Rename Terraform resources with a `moved` block**, not `terraform state mv`, so the rename shows up in the `plan`.
@@ -398,13 +398,13 @@ Every error has the same format ([RFC 9457](https://www.rfc-editor.org/rfc/rfc94
 | 429 | `THROTTLED` | Over the rate limit (10 requests per second for the whole API, bursts of 20) |
 | 500 | `AGENT_START_FAILED` | The agent could not be invoked; the run is marked `failed` and the chat freed |
 
-- **Logs**: `aws logs tail /aws/lambda/gmap-dev-start-run --since 10m`; the agent's are in `/aws/lambda/gmap-dev-agent`.
-- **Each step of an agent execution**: Lambda console → `gmap-dev-agent` → Durable executions.
+- **Logs**: `aws logs tail /aws/lambda/gmap-dev-start-run --since 10m`; the agent's are in `/aws/lambda/gmap-dev-agent-run`.
+- **Each step of an agent execution**: Lambda console → `gmap-dev-agent-run` → Durable executions.
 
 ## Adding an endpoint
 
 1. Write the handler in `src/gmap/handlers/<name>.py`, following `cancel_run.py`: verify the user with `verified_user`, look data up under the owner's partition, answer with `reply`/`problem`.
-2. In `infra/lambda-api.tf`, add the function to `api_functions` (handler and the DynamoDB/KMS actions it needs) unless an existing one fits, and add the endpoint to `routes` (function, method, path, invoke-permission path). The role, log group, integration, permission and deployment trigger come from those entries. If the path is new, also add its resource and its id in `path_ids`.
+2. In `infra/lambda-api.tf`, add the function to `api_functions` (handler, `policy_name` and the DynamoDB/KMS actions it needs) unless an existing one fits, and add the endpoint to `routes` (function, method, path, invoke-permission path). The role, log group, integration, permission and deployment trigger come from those entries. If the path is new, also add its resource and its id in `path_ids`.
 3. Rebuild the package and `terraform plan`.
 
 Every endpoint follows the same rules:

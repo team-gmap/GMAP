@@ -1,9 +1,9 @@
 # 普通 Lambda（不是 Durable）：API Gateway 背后的所有接口。代码都在 backend/src/gmap/handlers/，打成同一个 zip
 #（scripts/build_lambda.sh），每个函数只是入口不同、角色不同。设计文档 3.8 节。
-# 每个函数有自己的角色，只给它用得到的权限；agent 在 lambda-agent.tf。
+# 每个函数有自己的角色，只给它用得到的权限；agent 在 lambda-agent-run.tf。
 # The ordinary (non-durable) Lambdas behind API Gateway. Their code is in backend/src/gmap/handlers/, zipped once
 # (scripts/build_lambda.sh); the functions differ only in entry point and role. Each has its own role with only
-# what it uses. The agent is in lambda-agent.tf.
+# what it uses. The agent is in lambda-agent-run.tf.
 #
 # 用户身份只从 token 的 claims["sub"] 取；数据只在 USER#<sub>... 下查；查不到就 404。
 # The caller comes only from claims["sub"]; data is looked up only under USER#<sub>...; not found is 404.
@@ -20,8 +20,8 @@ locals {
     Effect = "Allow"
     Action = ["lambda:ListDurableExecutionsByFunction", "lambda:StopDurableExecution"]
     Resource = [
-      aws_lambda_function.agent.arn,
-      "${aws_lambda_function.agent.arn}:*",
+      aws_lambda_function.agent_run.arn,
+      "${aws_lambda_function.agent_run.arn}:*",
     ]
   }
 
@@ -29,35 +29,40 @@ locals {
     "start-run" = {
       description = "POST /v1/runs: save the prompt, start the agent, or take the chat over from a running one"
       handler     = "gmap.handlers.start_run.handler"
+      policy_name = "chats-runs-and-start-agent"
       actions     = ["dynamodb:GetItem", "dynamodb:PutItem", "dynamodb:UpdateItem"]
       extra = [
         # 只能调 agent 的 live 别名，不能调 $LATEST，也不能调别的函数。
         # Only the agent's live alias: not $LATEST, no other function.
-        { Effect = "Allow", Action = "lambda:InvokeFunction", Resource = aws_lambda_alias.agent_live.arn },
+        { Effect = "Allow", Action = "lambda:InvokeFunction", Resource = aws_lambda_alias.agent_run_live.arn },
         local.stop_agent_statement,
       ]
     }
     "cancel-run" = {
       description = "POST /v1/runs/{run_id}/cancel: stop an answer, send nothing new"
       handler     = "gmap.handlers.cancel_run.handler"
+      policy_name = "chats-runs-and-stop-agent"
       actions     = ["dynamodb:GetItem", "dynamodb:UpdateItem"]
       extra       = [local.stop_agent_statement]
     }
     "chats" = {
       description = "Read chats, messages and run status"
       handler     = "gmap.handlers.chats.handler"
+      policy_name = "read-chats-and-runs"
       actions     = ["dynamodb:GetItem", "dynamodb:Query"]
       extra       = []
     }
     "memory" = {
       description = "See and delete what the agent remembers about the user"
       handler     = "gmap.handlers.memory.handler"
+      policy_name = "read-and-delete-notes"
       actions     = ["dynamodb:Query", "dynamodb:DeleteItem", "dynamodb:BatchWriteItem"]
       extra       = []
     }
     "model-key" = {
       description = "PUT /v1/settings/model-key: save the user's model key, encrypted"
       handler     = "gmap.handlers.model_key.handler"
+      policy_name = "save-model-key"
       actions     = ["dynamodb:PutItem"]
       extra       = [{ Effect = "Allow", Action = "kms:Encrypt", Resource = aws_kms_key.secrets.arn }]
     }
@@ -124,7 +129,7 @@ resource "aws_iam_role_policy_attachment" "api_logs" {
 resource "aws_iam_role_policy" "api" {
   for_each = local.api_functions
 
-  name = "table-and-extras"
+  name = each.value.policy_name
   role = aws_iam_role.api[each.key].id
   policy = jsonencode({
     Version = "2012-10-17"
@@ -154,7 +159,7 @@ resource "aws_lambda_function" "api" {
     variables = {
       TABLE_NAME     = aws_dynamodb_table.main.name
       KMS_KEY_ID     = aws_kms_key.secrets.key_id
-      AGENT_FUNCTION = aws_lambda_function.agent.function_name # 代码里再加 live 别名 / the code adds the live alias
+      AGENT_FUNCTION = aws_lambda_function.agent_run.function_name # 代码里再加 live 别名 / the code adds the live alias
     }
   }
 

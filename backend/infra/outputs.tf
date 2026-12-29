@@ -1,6 +1,16 @@
+output "agent_function" {
+  description = "agent 函数名，看日志和 Durable executions 时用 / Agent function name, for logs and Durable executions."
+  value       = aws_lambda_function.agent_run.function_name
+}
+
 output "api_url" {
   description = "REST API stage 的地址，所有接口都在它下面（如 <api_url>/v1/runs）/ Base URL of the REST API stage; every endpoint sits under it (e.g. <api_url>/v1/runs)."
   value       = aws_api_gateway_stage.api.invoke_url
+}
+
+output "region" {
+  description = "部署区域，scripts/chat.py 登录要用 / Deployment region; scripts/chat.py needs it to sign in."
+  value       = var.region
 }
 
 output "runs_url" {
@@ -34,14 +44,4 @@ output "user_pool_client_id" {
 output "user_pool_id" {
   description = "user pool ID / User pool ID."
   value       = aws_cognito_user_pool.users.id
-}
-
-output "region" {
-  description = "部署区域，scripts/chat.py 登录要用 / Deployment region; scripts/chat.py needs it to sign in."
-  value       = var.region
-}
-
-output "agent_function" {
-  description = "agent 函数名，看日志和 Durable executions 时用 / Agent function name, for logs and Durable executions."
-  value       = aws_lambda_function.agent.function_name
 }
