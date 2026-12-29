@@ -1,20 +1,28 @@
-from collections.abc import Callable
+import time
+from collections.abc import Callable, Iterable
 from typing import cast
 
 import openai
 from openai import OpenAI
-from openai.types.chat import ChatCompletionMessageParam
+from openai.types.chat import ChatCompletionChunk, ChatCompletionMessageParam
 
 from gmap.domain.run import Failure, ModelReply, Usage
-from gmap.ports.agent_ports import ModelRefused, ModelUnavailable
+from gmap.ports.agent_ports import ModelRefused, ModelUnavailable, Superseded
 
 BASE_URL = "https://api.deepseek.com"
-# A long answer or a summary of a very long chat can take minutes. The Lambda running the call
-# lasts 15 minutes, so this leaves room for the work around it.
-TIMEOUT_SECONDS = 600
+# The longest silence on the line. It does not limit the whole answer: DeepSeek sends keep-alive
+# comments while a request waits its turn, and every piece of the answer starts the wait again.
+SILENCE_SECONDS = 120
+# The longest one answer may take. One Lambda invocation lasts 900 seconds and may hold two
+# calls, a summary and then the reply, so both have to fit.
+TOTAL_SECONDS = 400
+# How often to ask whether the answer is still wanted. Each time costs one small database read.
+CHECK_SECONDS = 2
 
 REFUSALS = {401: Failure.BAD_KEY, 402: Failure.NO_BALANCE}
 BUSY = {408, 429}
+# DeepSeek stopped part-way for reasons of its own: asking again may work.
+CUT_OFF = {"insufficient_system_resource", "aborted"}
 
 
 class DeepSeekModel:
@@ -22,40 +30,87 @@ class DeepSeekModel:
         self._load_key = load_key  # called only inside a step, and the result is never kept
         self._model = model
 
-    def complete(self, messages: list[dict[str, str]], *, max_tokens: int) -> ModelReply:
+    def complete(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        max_tokens: int,
+        still_wanted: Callable[[], bool] | None = None,
+    ) -> ModelReply:
         try:
             key = self._load_key()
         except LookupError:
             raise ModelRefused(Failure.NO_KEY) from None
-        client = OpenAI(api_key=key, base_url=BASE_URL, timeout=TIMEOUT_SECONDS, max_retries=0)
+        client = OpenAI(api_key=key, base_url=BASE_URL, timeout=SILENCE_SECONDS, max_retries=0)
         # The errors are raised after the `except` blocks, so that nothing the vendor sent back
         # (it could echo a key) rides along as __cause__ or __context__.
         problem: Exception | None = None
-        response = None
+        reply: ModelReply | None = None
+        started = time.monotonic()
         try:
-            response = client.chat.completions.create(
+            stream = client.chat.completions.create(
                 model=self._model,
                 messages=cast("list[ChatCompletionMessageParam]", messages),
                 max_tokens=max_tokens,
+                stream=True,
+                stream_options={"include_usage": True},
             )
+            with stream:  # leaving this block, for whatever reason, closes the connection
+                reply = _read(stream, started, still_wanted)
         except openai.APIStatusError as error:
             problem = _for_status(error.status_code)
-        except openai.APIConnectionError:  # includes timeouts
-            problem = ModelUnavailable("could not reach the model")
-        if response is None:
+        except openai.APIError:  # no connection, a long silence, or an error part-way
+            problem = ModelUnavailable("the answer did not arrive in full")
+        if reply is None:
             raise problem or ModelUnavailable("no answer from the model")
+        return reply
 
-        choice = response.choices[0]
-        if choice.finish_reason == "insufficient_system_resource":
-            raise ModelUnavailable("the model ran out of capacity")
-        message = choice.message
-        return ModelReply(
-            text=message.content or "",
+
+def _read(
+    chunks: Iterable[ChatCompletionChunk], started: float, still_wanted: Callable[[], bool] | None
+) -> ModelReply:
+    """Put the answer together piece by piece. It lives only in this call: nothing is stored
+    until the whole answer is here."""
+    text_parts: list[str] = []
+    reasoning_parts: list[str] = []
+    finish_reason: str | None = None
+    usage: object = None
+    last_check = started
+
+    for chunk in chunks:
+        if chunk.usage is not None:
+            usage = chunk.usage
+        if chunk.choices:
+            choice = chunk.choices[0]
+            if choice.delta.content:
+                text_parts.append(choice.delta.content)
             # Thinking mode is on by default. Without tools it is never sent back, but it is kept.
-            reasoning=getattr(message, "reasoning_content", None) or "",
-            finish_reason=choice.finish_reason,
-            usage=_usage(response.usage),
-        )
+            reasoning = getattr(choice.delta, "reasoning_content", None)
+            if reasoning:
+                reasoning_parts.append(reasoning)
+            if choice.finish_reason:
+                finish_reason = choice.finish_reason
+        if finish_reason is not None:
+            continue  # the answer is complete: too late to give up on it
+
+        now = time.monotonic()
+        if now - started > TOTAL_SECONDS:
+            if not text_parts and not reasoning_parts:
+                raise ModelUnavailable("the model kept us waiting too long")
+            raise ModelRefused(Failure.REPLY_TOO_LONG)  # a second try would cost the same again
+        if still_wanted is not None and now - last_check >= CHECK_SECONDS:
+            last_check = now
+            if not still_wanted():
+                raise Superseded
+
+    if finish_reason is None or finish_reason in CUT_OFF:
+        raise ModelUnavailable("the model stopped before the end of its answer")
+    return ModelReply(
+        text="".join(text_parts),
+        reasoning="".join(reasoning_parts),
+        finish_reason=finish_reason,
+        usage=_usage(usage),
+    )
 
 
 def _for_status(status: int) -> Exception:

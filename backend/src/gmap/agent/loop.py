@@ -112,6 +112,16 @@ def _holds(chat: Chat, run: Run) -> bool:
     return chat.get("active_run_id") == run["run_id"]
 
 
+def _still_wanted(run: Run, chats: ChatStore) -> bool:
+    """Asked while the model is writing: has an interrupt or a cancel taken the chat away?"""
+    try:
+        chat = chats.load_chat(run)
+    except Exception:
+        # One failed look is no reason to throw a good answer away. Saving it checks again.
+        return True
+    return _holds(chat, run)
+
+
 def _compact(
     run: Run, chats: ChatStore, model: Model, policy: ContextPolicy, today: str
 ) -> dict[str, Any]:
@@ -132,9 +142,12 @@ def _compact(
                 earlier, covered, today, chats.load_memories(run), policy.memory_tokens
             ),
             max_tokens=policy.summary_max,
+            still_wanted=lambda: _still_wanted(run, chats),
         )
     except ModelRefused as refused:
         return {"ok": False, "code": refused.code}
+    except Superseded:
+        return {"ok": False, "code": Failure.SUPERSEDED}
     if reply["finish_reason"] == "length" or not reply["text"].strip():
         return {"ok": False, "code": Failure.MODEL_REFUSED}  # a cut-off summary would lose facts
 
@@ -171,9 +184,12 @@ def _reply(
                 policy.memory_tokens,
             ),
             max_tokens=policy.reply_max,
+            still_wanted=lambda: _still_wanted(run, chats),
         )
     except ModelRefused as refused:
         return {"ok": False, "code": refused.code}
+    except Superseded:
+        return {"ok": False, "code": Failure.SUPERSEDED}
     cut_short = reply["finish_reason"] == "length"
     if not reply["text"].strip():
         return {"ok": False, "code": Failure.REPLY_TOO_LONG if cut_short else Failure.MODEL_REFUSED}

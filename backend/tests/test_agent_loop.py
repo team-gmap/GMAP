@@ -177,6 +177,17 @@ def test_the_original_messages_stay_in_the_history_after_compaction():
     ]
 
 
+def test_a_run_that_loses_the_chat_while_a_summary_is_written_stops_there():
+    store = FakeChatStore(BIG_CHAT)
+    model = ScriptedModel(model_reply("Summary."), model_reply("Sure."))
+    model.on_call = lambda: store.chat.update(active_run_id="r-someone-else")
+    outcome, _ = go(store, model)
+
+    assert outcome.get("error") == Failure.SUPERSEDED
+    assert store.saved_summaries == []
+    assert len(model.requests) == 1  # no reply is asked for after that
+
+
 def test_a_refused_key_during_compaction_ends_the_run_without_a_second_doomed_call():
     store = FakeChatStore(BIG_CHAT)
     model = ScriptedModel(ModelRefused(Failure.BAD_KEY))
@@ -238,6 +249,24 @@ def test_a_run_that_loses_the_chat_while_the_model_is_thinking_drops_its_answer(
 
     assert outcome.get("error") == Failure.SUPERSEDED
     assert 4 not in store.messages
+    assert model.script != []  # it was stopped while writing, not asked to finish first
+    assert len(model.requests) == 1  # and not asked again
+
+
+def test_a_failed_look_at_the_chat_does_not_throw_a_good_answer_away():
+    store = FakeChatStore(SMALL_CHAT)
+    model = ScriptedModel(model_reply("4"))
+    real_load_chat = store.load_chat
+
+    def database_hiccup(run):
+        store.load_chat = real_load_chat  # only the look in the middle of the answer fails
+        raise ConnectionError("no answer from the database")
+
+    model.on_call = lambda: setattr(store, "load_chat", database_hiccup)
+    outcome, _ = go(store, model)
+
+    assert outcome["status"] == "done"
+    assert store.messages[4]["content"] == "4"
 
 
 def test_a_resumed_run_takes_saved_results_and_does_not_ask_the_model_again():

@@ -141,13 +141,23 @@ class ScriptedModel:
         self.script = list(script)
         self.requests: list[list[dict[str, str]]] = []
         self.max_tokens: list[int] = []
-        self.on_call: Callable[[], None] | None = None
+        self.on_call: Callable[[], None] | None = None  # runs while the answer is being written
+        self.can_be_stopped: list[bool] = []  # per request: was `still_wanted` given?
 
-    def complete(self, messages: list[dict[str, str]], *, max_tokens: int) -> Any:
+    def complete(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        max_tokens: int,
+        still_wanted: Callable[[], bool] | None = None,
+    ) -> Any:
         self.requests.append(messages)
         self.max_tokens.append(max_tokens)
+        self.can_be_stopped.append(still_wanted is not None)
         if self.on_call:
             self.on_call()
+        if still_wanted is not None and not still_wanted():
+            raise Superseded
         if not self.script:
             raise AssertionError("the model was asked more times than the test expected")
         item = self.script.pop(0)

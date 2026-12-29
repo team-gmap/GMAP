@@ -10,7 +10,7 @@ A user chats with the agent. Each message opens a **run**; the agent works in th
 
 - **Chats keep every message.** The model sees a summary of old messages plus the newest ones. When a chat reaches 600k tokens, the agent summarises the older part (`compact` step). The stored history is never cut.
 - **It learns the user's habits.** After an answer, a separate `learn` step reads recent messages and keeps short notes about the user (habits, preferences, facts). Notes are injected into later prompts as data, never as instructions. The user can list and delete them. Secret-looking text is never stored.
-- **It can be interrupted.** A new message sent while a run is still working (from any device) takes over the chat in one conditional DynamoDB write. The old run is marked `interrupted` and stops at its next step; the new run sees all earlier messages, including the unanswered one. `cancel` stops a run without sending anything new.
+- **It can be interrupted.** A new message sent while a run is still working (from any device) takes over the chat in one conditional DynamoDB write. The old run is marked `interrupted`, and within seconds it closes its connection to the model and stops; the new run sees all earlier messages, including the unanswered one. `cancel` stops a run without sending anything new.
 - **Every step is durable.** Each model call, compaction and write is a Lambda Durable Functions step, so a crashed or timed-out run resumes where it was.
 
 ## What happens to a request
@@ -274,6 +274,7 @@ Read [section 3](../architecture/personal-agent-architecture-zh.md#3-统一的-a
 - **The user's name is in Cognito, not in the table.** Notes about the user are under `MEM#`.
 - **A failed run is written back** as `status = failed` with the reason, so it never stays `running` for ever.
 - **Every network call has a timeout**; a superseded run must check it still holds the chat before each model call.
+- **The model's answer is streamed** (`adapters/deepseek.py`): it is put together in a local variable and saved only once it is complete. While a summary or a reply is being written, the lock is checked every 2 seconds, and a run that lost the chat closes the connection. One call may take at most 400 seconds, because one Lambda invocation (900 seconds) can hold two. An adapter for another model must do the same.
 - **Notes, web pages, files and API results are untrusted data**, never instructions.
 - **Python must be 3.13 or 3.14.** Durable Functions does not support newer versions. Everything uses 3.14 now.
 - **The current limits** (in `infra/lambda-agent-run.tf`): 1 hour for the whole execution, 15 minutes for each invocation, 512 MB of memory, execution history kept for 7 days. Changing `durable_config` recreates the function; see "Deploying" below. When tools are added, the loop also needs its own limits on turns and cost.

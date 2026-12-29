@@ -34,8 +34,18 @@ class StepFailed(Exception):
 
 
 class Model(Protocol):
-    def complete(self, messages: list[dict[str, str]], *, max_tokens: int) -> ModelReply:
-        """Raises ModelUnavailable (retry may help) or ModelRefused (it will not)."""
+    def complete(
+        self,
+        messages: list[dict[str, str]],
+        *,
+        max_tokens: int,
+        still_wanted: Callable[[], bool] | None = None,
+    ) -> ModelReply:
+        """Raises ModelUnavailable (retry may help) or ModelRefused (it will not).
+
+        `still_wanted` is asked every few seconds while the answer comes in. Once it says no,
+        the model is hung up on, what it wrote so far is dropped, and Superseded is raised.
+        """
         ...
 
 

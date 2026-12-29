@@ -58,6 +58,7 @@ def test_after_enough_messages_the_agent_reads_them_and_saves_what_it_learned():
 
     assert result == {"ok": True, "added": 1, "updated": 0, "forgotten": 0}
     assert steps.names == ["learn-plan", "learn"]
+    assert model.can_be_stopped == [False]  # the chat was handed back: losing it means nothing
     ((learned, upto),) = store.applied
     assert learned["add"] == [{"kind": "habit", "text": "Asks about flights on Fridays"}]
     assert upto == 8

@@ -315,6 +315,26 @@ def test_an_interrupt_while_the_model_is_answering_discards_that_answer_and_lose
 
 
 @mock_aws
+def test_cancelling_while_the_model_is_writing_hangs_up_on_it(monkeypatch, deepseek):
+    monkeypatch.setattr("gmap.adapters.deepseek.CHECK_SECONDS", 0)
+    s = stack(monkeypatch, deepseek)
+    s.save_key()
+    s.defer = True
+    _, first = s.send("write me a very long essay")
+
+    deepseek.on_request = lambda: s.cancel(first["run_id"])
+    deepseek.piece_delay = 0.01
+    deepseek.answers = [(200, completion("long essay " * 100))]
+    s.run_pending()
+
+    assert deepseek.hung_up.wait(3)
+    assert len(deepseek.seen) == 1  # not asked again
+    assert s.run_status(first["run_id"])["status"] == "cancelled"
+    texts = [m["content"] for m in s.messages(first["chat_id"])["messages"]]
+    assert texts == ["write me a very long essay"]
+
+
+@mock_aws
 def test_cancelling_stops_the_answer_and_frees_the_chat(monkeypatch, deepseek):
     s = stack(monkeypatch, deepseek)
     s.save_key()
