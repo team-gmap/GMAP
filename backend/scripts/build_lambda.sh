@@ -13,5 +13,5 @@ uv pip install --quiet -r "$out/requirements.txt" --target "$out/pkg" \
   --python-version 3.14 --python-platform x86_64-manylinux2014 --only-binary :all:
 cp -r src/gmap "$out/pkg/"
 find "$out/pkg" -name __pycache__ -type d -prune -exec rm -rf {} +
-(cd "$out/pkg" && python3 -m zipfile -c ../lambda.zip .)
+(cd "$out/pkg" && uv run --quiet python -m zipfile -c ../lambda.zip .)
 echo "built $out/lambda.zip ($(du -h "$out/lambda.zip" | cut -f1))"

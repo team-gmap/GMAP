@@ -320,7 +320,7 @@ DynamoDB 用 [moto](https://docs.getmoto.org/) 模拟，调用 agent 用假的 c
 
 ## 部署
 
-**先打包**，在 `backend/` 下（需要 `uv` 和 `python3`；产出 `infra/build/lambda.zip`，约 25 MB，已被 git 忽略）。所有 Lambda 共用这一个包，只是入口 handler 不同：
+**先打包**，在 `backend/` 下（需要 `uv`；产出 `infra/build/lambda.zip`，约 25 MB，已被 git 忽略）。所有 Lambda 共用这一个包，只是入口 handler 不同：
 
 ```
 bash scripts/build_lambda.sh

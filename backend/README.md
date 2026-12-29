@@ -321,7 +321,7 @@ DynamoDB is simulated with [moto](https://docs.getmoto.org/) and the agent call 
 
 ## Deploying
 
-**Build the package first**, from `backend/` (needs `uv` and `python3`; it produces `infra/build/lambda.zip`, about 25 MB, git-ignored). All Lambdas use this one package with different handlers:
+**Build the package first**, from `backend/` (needs `uv`; it produces `infra/build/lambda.zip`, about 25 MB, git-ignored). All Lambdas use this one package with different handlers:
 
 ```
 bash scripts/build_lambda.sh
