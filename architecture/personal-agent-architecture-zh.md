@@ -277,24 +277,30 @@ def lambda_handler(event, context: DurableContext):
 
 ### 6.3 数据归属：所有用户数据放在 `USER#<sub>` 分区下
 
-DynamoDB 用单表设计，分区键带上用户：
+DynamoDB 用单表设计，分区键带上用户；对话、run 和笔记还要带上 **space**：
 
 | 数据 | 分区键 `pk` | 排序键 `sk` |
 |---|---|---|
-| 用户资料、偏好、长期记忆 | `USER#<sub>` | `PROFILE` |
 | BYOK key（KMS 加密） | `USER#<sub>` | `KEY#<provider>` |
 | 已连接的服务（OAuth token，KMS 加密） | `USER#<sub>` | `CONN#<service>` |
-| 任务执行 run | `USER#<sub>` | `RUN#<run_id>` |
+| 对话 | `USER#<sub>#SPACE#<space>` | `CHAT#<chat_id>` |
+| 消息（摘要 `SUM#`、推理内容 `RSN#` 同理） | `USER#<sub>#SPACE#<space>` | `MSG#<chat_id>#<seq>` |
+| 任务执行 run | `USER#<sub>#SPACE#<space>` | `RUN#<run_id>` |
+| 关于用户的笔记（长期记忆） | `USER#<sub>#SPACE#<space>` | `MEM#<memory_id>` |
 | 定时任务 | `USER#<sub>` | `SCHED#<schedule_id>` |
 | 生成的文件 | `USER#<sub>` | `FILE#<file_id>` |
 | WebSocket 连接 | `USER#<sub>` | `WS#<connection_id>` |
 
 S3 也一样，对象键以 `users/<sub>/` 开头。WebSocket 断开事件只带连接 ID，需要一个从连接 ID 反查用户的索引。
 
+**space 是什么：** 同一个用户下面再分开的一块数据。现在每个用户只有一个 `personal`。以后给公司用时，同一个人在公司里用另一个 space，公司的 agent 按公司的 space 去查，读不到这个人的个人对话、run 和笔记。现在 `space_id` 由服务端固定写成 `personal`；以后要由客户端来选时，服务端必须先确认这个用户属于那个 space。
+
+定时任务、文件这些还没做的数据，要不要也带 space，做的时候再定。
+
 **run 是什么：** 一次任务执行。用户发一句话，或者某个定时任务到点触发，都会产生一个 run。启动 Lambda 先建 run 记录，再启动 Durable 执行：
 
 ```
-pk:          USER#<sub>                  这个任务属于谁
+pk:          USER#<sub>#SPACE#personal   这个任务属于谁、在哪个 space
 sk:          RUN#r-7f3a...               随机 UUID
 trigger:     user / schedule / webhook
 status:      running / waiting_approval / done / failed
@@ -308,7 +314,8 @@ pending_action_id: 正在等待审批的是哪个操作
 sub = event["requestContext"]["authorizer"]["claims"]["sub"]
 run_id = event["pathParameters"]["run_id"]
 
-run = table.get_item(Key={"pk": f"USER#{sub}", "sk": f"RUN#{run_id}"}).get("Item")
+pk = f"USER#{sub}#SPACE#personal"
+run = table.get_item(Key={"pk": pk, "sk": f"RUN#{run_id}"}).get("Item")
 if not run:
     return {"statusCode": 404}   # B 的任务在 USER#B 下面，A 无论如何都查不到
                                  # 用 404 而不是 403，不告诉对方“这个 ID 存在”
@@ -320,7 +327,7 @@ if not run:
 
 ### 6.4 归属规则
 
-1. **客户端或模型给的资源 ID 一律不可信**，只能在 `USER#<sub>` 下查。
+1. **客户端或模型给的资源 ID 一律不可信**，只能在当前用户（和当前 space）的分区下查。
 2. **callback_id 永远不从客户端拿**：先在当前用户分区下查到 run，再从 run 记录里读出 callback_id。
 3. **审批还要检查状态**：只有 `status = waiting_approval` 的 run 能被批准，且批准的操作 ID 要等于 `pending_action_id`，防止旧的审批请求被重放。
 4. **定时任务和 webhook 没有 token，user_id 从记录里来**：用户创建定时任务时是登录状态，记录存在 `USER#<sub>` 下；到点触发时，从这条记录读出 user_id 再建 run。信任链是“当时验证过的 sub → 存进记录 → 后来读出来”，全程不经过客户端，也不经过模型。

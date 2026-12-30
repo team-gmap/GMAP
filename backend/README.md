@@ -143,11 +143,11 @@ Two things differ from Claude Code because of our own requirements:
 
 References: [How Claude Code works](https://code.claude.com/docs/en/how-claude-code-works), [the tool use loop](https://platform.claude.com/docs/en/agents-and-tools/tool-use/how-tool-use-works), [streaming](https://platform.claude.com/docs/en/build-with-claude/streaming).
 
-## Multi-turn conversations and queueing (design; queueing is not built yet)
+## Multi-turn conversations and queueing (queueing is not planned for now)
 
-> This design was written on 2026-12-22, before any code. Chats are built now, and the contract above is what counts for key names, who writes messages and API parameters (a chat is `CHAT#`, not `CONV#`; the parameter is `chat_id`, not `conversation_id`).
+> **Decided on 2026-12-30**: there is no queueing for now. A new message interrupts the run in progress; see "When the user sends a message while a run is in progress" below. The queueing design is kept further down in case it is needed later.
 >
-> **Queueing is postponed until the agent can use tools.** Until then, a message sent while the chat is still answering gets `409 CHAT_BUSY`; send `"interrupt": true` to interrupt. The five recommendations in the last part still have to be confirmed with David.
+> "How a conversation is stored" and the queueing design were written on 2026-12-22, before any code. The contract above is what counts for key names, who writes messages and API parameters (a chat is `CHAT#`, not `CONV#`; the parameter is `chat_id`, not `conversation_id`).
 
 ### How a conversation is stored
 
@@ -163,6 +163,18 @@ References: [How Claude Code works](https://code.claude.com/docs/en/how-claude-c
 - **A message that is too large goes to S3**, and the item keeps only a reference. A DynamoDB item can be at most 400 KB, which is also why the whole conversation is not one item.
 
 ### When the user sends a message while a run is in progress
+
+**What happens now: it interrupts.** The new message takes over the chat, the old run stops, and the new run carries on. All earlier messages are still there, including the unanswered one; a half-written answer is not saved.
+
+The server already supports this: send the message with `"interrupt": true`. Without it the answer is `409 CHAT_BUSY`, so the client has to send it.
+
+**Once there are tools, an interrupt has three more things to handle** (there are none yet, so nothing is affected today):
+
+- **Fill in the missing tool result**: the interrupt may leave a tool call without a result. The Claude API requires each call to be [followed immediately by its result](https://platform.claude.com/docs/en/agents-and-tools/tool-use/handle-tool-calls) and returns an error otherwise. So when the new run builds its request, it adds an "interrupted by the user" result (`is_error`) before the user's new message.
+- **What is done cannot be undone**: an email may already have been sent. Check the lock before running each tool, and do not run it if the chat now belongs to another run. A tool that has already started is left to finish, and its result is recorded.
+- **Let the new run know how far the old one got**: finished tool calls and their results stay in the chat, or the new run may do them again.
+
+### Possible later: queueing (not planned now)
 
 This follows Claude Code: **do not interrupt, queue the message**.
 
@@ -193,7 +205,7 @@ The code has to guarantee the following:
 - **Pending messages do not go straight into `MSG#`**: the Claude API requires tool results to come [right after the tool calls](https://platform.claude.com/docs/en/agents-and-tools/tool-use/handle-tool-calls), with no other message in between. So they are saved separately first, and the agent places them after the tool results. The exact placement differs between Claude models; see the [official guide](https://platform.claude.com/docs/en/build-with-claude/mid-conversation-system-messages#placement-after-tool-results).
 - **The step that takes pending messages may run again.** A rerun must neither lose nor repeat a message.
 
-### Messages still queued when a run ends: the start Lambda opens the new run
+### Part of queueing: messages left when a run ends, and the start Lambda opens the new run
 
 The agent does not open it, it only sends a notice. That way the code that creates the run record and starts the agent exists once, and every run is opened by the start Lambda:
 
@@ -210,11 +222,11 @@ Three things to keep in mind:
 - **The same notice may be delivered twice but must open only one new run**: `active_run_id` is replaced only while it still holds the run that just ended.
 - **AWS stops invocation loops**: when two Lambdas invoke each other, the chain is [stopped after about 16 invocations](https://docs.aws.amazon.com/lambda/latest/dg/invocation-recursion.html). All pending messages are taken at once, so normal use should rarely get there, but the limit exists.
 
-### Recommendations (waiting for David to confirm)
+### Decided (2026-12-30)
 
-**1. Who writes which messages**: the start Lambda writes only pending messages, including the first one; the agent writes everything under `MSG#`. With a single writer, order and numbering cannot conflict.
+**1. Who writes which messages**: as it is now. The start Lambda writes the user's messages and the agent writes the replies. `next_seq` and transactions keep the numbering free of conflicts.
 
-**2. The format of stored messages**: user messages and tool results use our own format. **Model replies are stored exactly as received**, and the model adapter layer converts them when the provider changes.
+**2. The format of stored messages**: only text for now, with the model's reasoning kept separately in `RSN#`. **`provider` and `model` are not stored yet**; this comes up again when a second model provider is added. Once there are tools, store the following:
 
 | Message | What is stored |
 |---|---|
@@ -222,9 +234,7 @@ Three things to keep in mind:
 | Model reply | Thinking blocks, text, and which tool to call with which arguments, all exactly as received |
 | Tool result | Which call it answers, the content, and whether it failed; large results go to S3, with only a reference here |
 
-Every message also has the same common fields: `role`, `provider`, `model`, `run_id`, time and token usage. API keys and service tokens are never stored here.
-
-**Thinking blocks are stored too**, as they are in Claude Code's session files:
+API keys and service tokens are never stored here. When Claude is added, its thinking blocks are stored too:
 
 - The useful part is `signature`, which holds the full thinking, encrypted. `thinking` is only a summary for people and is often empty, so **never drop a block because it is empty**. Keep `redacted_thinking` blocks as well.
 - When tool results are returned within a run, the blocks [must be sent back unchanged](https://platform.claude.com/docs/en/build-with-claude/thinking/reference/blocks#send-thinking-blocks-back); changing them causes an error. For later user messages, sending them is recommended; the thinking that is kept is billed as input tokens.
@@ -233,22 +243,15 @@ Every message also has the same common fields: `role`, `provider`, `model`, `run
 
 What the other providers require for their own thinking content has not been checked yet.
 
-**3. The API change**: `POST /v1/runs` takes an optional `conversation_id`.
+**3. Who cleans up when the agent times out or is killed**: for errors the agent can catch, it marks the run `failed` and releases the chat itself. When it has no chance to, a dead-letter queue (SQS) triggers a small new Lambda that does the same. **Agreed, but not written yet.**
 
-- Without it a new conversation starts; one that is not the caller's gives a 404.
-- The answer is 202 with `run_id`, `conversation_id` and `status` (`running` or `queued`). When queued, `run_id` is the run in progress.
-- A queued message may be answered by the next run, so the client should follow the conversation, not only the returned `run_id`.
-
-**4. Who cleans up when the agent times out or is killed**: for errors the agent can catch, it marks the run `failed` and releases the conversation itself. When it has no chance to, a dead-letter queue (SQS) triggers a small new Lambda that does the same.
-
-- [AWS recommends](https://docs.aws.amazon.com/lambda/latest/dg/durable-best-practices.html) always attaching a dead-letter queue when invoking durable functions asynchronously. When an execution fails, times out or is stopped, the original payload is sent there, which is exactly `user_id` and `run_id`.
+- [AWS recommends](https://docs.aws.amazon.com/lambda/latest/dg/durable-best-practices.html) always attaching a dead-letter queue when invoking durable functions asynchronously. When an execution fails, times out or is stopped, the original payload is sent there, which holds exactly the ids the cleanup needs.
 - Lambda [does not retry](https://docs.aws.amazon.com/lambda/latest/dg/durable-execution-sdk-retries.html) a failed durable execution. Retries have to be configured on the steps.
+- The cleanup Lambda can itself keep failing. After 5 tries the message moves to a second dead-letter queue and is not retried again ([AWS suggests at least 5](https://docs.aws.amazon.com/lambda/latest/operatorguide/sqs-retries.html)).
 
-**5. Queued messages when a run fails or waits for an approval**:
+**4. Learning the user's habits**: stays as it is, with no switch to turn it off.
 
-- **Failure**: open a new run for them. If the failed run had not taken any message, only release the conversation and wait for the user's next message, so it cannot keep failing and restarting.
-- **Missing tool results after a failure**: if the conversation ends with a tool call that has no result, the next run first adds an error result for it, or the Claude API returns an error.
-- **Waiting for an approval**: messages stay queued until the user approves or rejects. The approve and reject endpoints can take a short note, such as "don't send it, make it tomorrow".
+**5. A space is there for isolation**: today every user has one, `personal`. When companies use GMAP, the same person works in a different space there, and the company's agent cannot read that person's private chats, runs or notes.
 
 References: [sending messages while Claude works](https://code.claude.com/docs/en/interactive-mode), [how Claude Code works](https://code.claude.com/docs/en/how-claude-code-works).
 
@@ -256,8 +259,8 @@ References: [sending messages while Claude works](https://code.claude.com/docs/e
 
 Suggested order:
 
-1. Tool calls, which make it a real loop. Today a run calls the model once to answer.
-2. Queueing (the section above), together with tools.
+1. The dead-letter queue and the cleanup Lambda (the section above).
+2. Tool calls, which make it a real loop, including the three things an interrupt then has to handle. Today a run calls the model once to answer.
 3. WebSocket: push output to the client while it is generated.
 4. Approvals.
 

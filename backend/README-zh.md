@@ -73,7 +73,7 @@ agent         用 ID 读 run 记录和对话 → 调模型 → 把回复写进�
 
 - **为什么只传 ID**：数据只存一份，两边不会对不上；聊天历史太长，也不适合当参数传。
 - **为什么不能只传 `run_id`**：记录的键是 `USER#<user_id>#SPACE#<space_id>` + `RUN#<run_id>`，只有 `run_id` 查不到。
-- **为什么要有启动 Lambda，不让 API Gateway 直接调 agent**：agent 可能跑几分钟，等审批时会停几小时，而 API Gateway 默认最多等 29 秒。所以要有人先检查请求、生成 `run_id`、当场回复用户，再让 agent 在后台跑。以后定时任务和 webhook 也传同样的两个 ID，agent 只用处理一种输入。
+- **为什么要有启动 Lambda，不让 API Gateway 直接调 agent**：agent 可能跑几分钟，等审批时会停几小时，而 API Gateway 默认最多等 29 秒。所以要有人先检查请求、生成 `run_id`、当场回复用户，再让 agent 在后台跑。以后定时任务和 webhook 也传同样的四个 ID，agent 只用处理一种输入。
 - **为什么用异步调用**（`InvocationType="Event"`）：同步调用 Durable 函数，整个执行最长只有 30 分钟。
 - **为什么调 `live` 别名**：Durable 函数必须带版本号或别名才能调。`live` 指向最新发布的版本，已经开始的执行会一直用它开始时的版本，部署新代码不影响它。
 
@@ -142,11 +142,11 @@ Claude Code 也是这个循环，区别是在哪里跑：
 
 参考：[Claude Code 怎么工作](https://code.claude.com/docs/en/how-claude-code-works)、[工具调用循环](https://platform.claude.com/docs/en/agents-and-tools/tool-use/how-tool-use-works)、[流式返回](https://platform.claude.com/docs/en/build-with-claude/streaming)。
 
-## 多轮对话和排队（设计，排队还没做）
+## 多轮对话和排队（排队现在不做）
 
-> 这是 2026-12-22 写的设计，那时还没有代码。对话现在已经做了，键名、谁写消息、接口参数都以上面的“约定”为准（对话是 `CHAT#`，不是 `CONV#`；参数是 `chat_id`，不是 `conversation_id`）。
+> **2026-12-30 定下来的**：现在不做排队，新消息直接打断正在跑的 run，见下面的“run 没跑完时用户又发消息”。排队的设计留在后面，以后需要再用。
 >
-> **排队推迟到 agent 能用工具时再做。**在那之前，对话还在回答时发消息会返回 `409 CHAT_BUSY`，要打断就带 `"interrupt": true`。最后一节的 5 条推荐做法还要和 David 确认。
+> “对话怎么存”和排队的设计写于 2026-12-22，那时还没有代码。键名、谁写消息、接口参数都以上面的“约定”为准（对话是 `CHAT#`，不是 `CONV#`；参数是 `chat_id`，不是 `conversation_id`）。
 
 ### 对话怎么存
 
@@ -162,6 +162,18 @@ Claude Code 也是这个循环，区别是在哪里跑：
 - **单条太大就存 S3**，记录里只放引用。DynamoDB 一条最多 400 KB，所以也没有把整个对话存成一条。
 
 ### run 没跑完时用户又发消息
+
+**现在的做法：打断。** 新消息接管这个对话，旧 run 停下，新 run 接着回答。之前的消息都还在，包括没来得及回答的那条；写到一半的回答不保存。
+
+服务端已经支持：发消息时带 `"interrupt": true`。不带就返回 `409 CHAT_BUSY`，所以客户端要带上它。
+
+**加工具时，打断要多处理三件事**（现在还没有工具，不受影响）：
+
+- **补上缺的工具结果**：打断时，对话里可能有一次工具调用还没有结果。Claude API 要求每次调用后面[紧跟着它的结果](https://platform.claude.com/docs/en/agents-and-tools/tool-use/handle-tool-calls)，缺了会报错。所以新 run 拼请求时，要在用户的新消息之前补一条“被用户打断”的结果（`is_error`）。
+- **已经做了的事收不回来**：邮件可能已经发出去了。每次执行工具之前先查锁，对话不归自己了就不再执行；已经开始的就让它做完，并记下结果。
+- **让新 run 知道做到哪了**：已经完成的工具调用和结果要留在对话里，不然新 run 可能再做一遍。
+
+### 以后可能做：排队（现在不做）
 
 照 Claude Code 的做法，**不打断，先排队**：
 
@@ -192,7 +204,7 @@ agent
 - **待处理的消息不能直接插进 `MSG#`**：Claude API 要求工具结果[紧跟在工具调用后面](https://platform.claude.com/docs/en/agents-and-tools/tool-use/handle-tool-calls)，中间不能有别的消息。所以要先单独存，由 agent 取出来，放到工具结果后面。Claude 不同型号的放法不一样，见[官方说明](https://platform.claude.com/docs/en/build-with-claude/mid-conversation-system-messages#placement-after-tool-results)。
 - **取消息的 step 可能会重跑**，重跑时不能漏，也不能重复。
 
-### run 结束时还有消息在排队，由启动 Lambda 开新的 run
+### 排队的一部分：run 结束时还有消息，由启动 Lambda 开新的 run
 
 agent 不自己开，只发一个通知。这样“建 run 记录、启动 agent”只有一份代码，所有 run 都由启动 Lambda 来开：
 
@@ -209,11 +221,11 @@ agent         写完结果，发现还有待处理的消息
 - **同一个通知可能送到两次，只能开一个新的 run**：`active_run_id` 还是刚结束的那个 run 时，才能换成新的。
 - **AWS 会拦循环调用**：两个 Lambda 互相调用，同一条链上[大约 16 次就会被停掉](https://docs.aws.amazon.com/lambda/latest/dg/invocation-recursion.html)。待处理的消息会一次全部取走，正常用很难碰到，但要知道有这个限制。
 
-### 推荐做法（等 David 确认）
+### 已经定下来的（2026-12-30）
 
-**1. 谁写哪些消息**：启动 Lambda 只写待处理的消息，第一条也一样；`MSG#` 全部由 agent 写。写 `MSG#` 的只有一方，编号和顺序不会冲突。
+**1. 谁写哪些消息**：和现在一样，启动 Lambda 写用户消息，agent 写回复。编号靠 `next_seq` 和事务保证不冲突。
 
-**2. 消息存成什么格式**：用户消息和工具结果用我们自己的格式，**模型回复原样存**，换厂商时由模型适配层转换。
+**2. 消息存成什么格式**：现在只存文字，推理内容单独存在 `RSN#`。**先不存 `provider` 和 `model`**，接第二个模型厂商时再考虑。加工具时要存下面这些：
 
 | 消息 | 存什么 |
 |---|---|
@@ -221,9 +233,7 @@ agent         写完结果，发现还有待处理的消息
 | 模型回复 | 思考块、文字、要用哪个工具和参数，整个原样存 |
 | 工具结果 | 对应哪次调用、结果内容、有没有出错；太大就存 S3，这里只放引用 |
 
-每条再加几个统一的字段：`role`、`provider`、`model`、`run_id`、时间、用了多少 token。API key 和各服务的 token 绝不存进来。
-
-**思考块（thinking）也要存**，Claude Code 的会话文件里也有：
+API key 和各服务的 token 绝不存进来。以后接 Claude 时，思考块（thinking）也要存：
 
 - 真正有用的是 `signature`，里面是加密的完整思考。`thinking` 只是给人看的摘要，经常是空的，**不能因为它是空的就丢掉整块**。`redacted_thinking` 块也要留。
 - 同一个 run 里交回工具结果时，[必须原样带回](https://platform.claude.com/docs/en/build-with-claude/thinking/reference/blocks#send-thinking-blocks-back)，改动会报错。用户后来又发新消息时，官方建议也带上，保留下来的思考按输入 token 收费。
@@ -232,22 +242,15 @@ agent         写完结果，发现还有待处理的消息
 
 其他厂商对自己的思考内容有什么要求，还没查。
 
-**3. 接口怎么改**：`POST /v1/runs` 加一个可选的 `conversation_id`。
+**3. agent 超时或被强制结束，谁来收尾**：agent 能捕获的错误，自己标 `failed`、放开对话。它来不及收尾时，用死信队列（SQS）触发一个新的小 Lambda 来做。**要做，代码还没写。**
 
-- 不传就开新对话，不是自己的对话返回 404。
-- 返回 202 和 `run_id`、`conversation_id`、`status`（`running` 或 `queued`），排队时 `run_id` 是正在跑的那个。
-- 排队的消息可能由下一个 run 回答，所以客户端要按对话看回复，不能只盯着返回的 `run_id`。
-
-**4. agent 超时或被强制结束，谁来收尾**：agent 能捕获的错误，自己标 `failed`、放开对话。它来不及收尾时，用死信队列（SQS）触发一个新的小 Lambda 来做。
-
-- [AWS 建议](https://docs.aws.amazon.com/lambda/latest/dg/durable-best-practices.html)异步调用 Durable 函数时一定要配死信队列。执行失败、超时或被停止时，会把原始的调用参数送进去，正好是 `user_id` 和 `run_id`。
+- [AWS 建议](https://docs.aws.amazon.com/lambda/latest/dg/durable-best-practices.html)异步调用 Durable 函数时一定要配死信队列。执行失败、超时或被停止时，会把原始的调用参数送进去，正好是收尾要用的那几个 ID。
 - Durable 执行失败后，Lambda [不会自动重试](https://docs.aws.amazon.com/lambda/latest/dg/durable-execution-sdk-retries.html)，要重试得在 step 里配。
+- 收尾的 Lambda 自己也可能一直失败。试 5 次还不行，消息就转到第二个死信队列，不再重试（[AWS 建议至少 5 次](https://docs.aws.amazon.com/lambda/latest/operatorguide/sqs-retries.html)）。
 
-**5. run 失败或在等审批时，排队的消息怎么处理**：
+**4. 学习用户习惯**：保持现在这样，不加开关。
 
-- **失败**：开新的 run 继续处理。但如果失败的 run 一条消息都没取走，就只放开对话，等用户再发，免得一直失败、一直重开。
-- **失败后补工具结果**：对话末尾如果有工具调用没有结果，下一个 run 要先补一条“出错了”的结果，不然 Claude API 会报错。
-- **等审批**：继续排队，批准或拒绝之后再处理。批准和拒绝的接口可以附一句说明，比如“不要发，改成明天”。
+**5. space 是用来隔离的**：现在每个用户只有一个 `personal`。以后给公司用时，同一个人在公司里用另一个 space，公司的 agent 读不到这个人的个人对话、run 和笔记。
 
 参考：[运行中发消息](https://code.claude.com/docs/en/interactive-mode)、[Claude Code 怎么工作](https://code.claude.com/docs/en/how-claude-code-works)。
 
@@ -255,8 +258,8 @@ agent         写完结果，发现还有待处理的消息
 
 建议的顺序：
 
-1. 工具调用，也就是真正的循环。现在一个 run 只调一次模型来回答。
-2. 排队（上一节），和工具一起做。
+1. 死信队列和收尾的 Lambda（上一节）。
+2. 工具调用，也就是真正的循环，包括打断时要多处理的三件事。现在一个 run 只调一次模型来回答。
 3. WebSocket：边生成边推送给客户端。
 4. 审批。
 
