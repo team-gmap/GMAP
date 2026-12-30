@@ -4,6 +4,7 @@ import pytest
 
 from gmap.domain.command_handlers.loop import run_agent
 from gmap.domain.exceptions.agent_exceptions import ModelRefused, ModelUnavailable
+from gmap.domain.model.chat import Message
 from gmap.domain.model.context import COMPACT_INSTRUCTION, ContextPolicy
 from gmap.domain.model.memory import Memory
 from gmap.domain.model.run import Failure
@@ -360,6 +361,24 @@ def test_a_run_that_lost_the_chat_after_preparing_never_calls_the_model():
     assert outcome.get("error") == Failure.SUPERSEDED
     assert outcome.get("stopped_at") == "model-0"
     assert 4 not in store.messages
+
+
+def test_the_message_that_interrupted_a_run_is_not_taken_for_its_answer():
+    store = FakeChatStore(SMALL_CHAT)
+    saved = {"prepare": {"owner": True, "compact": False, "today": "2026-12-18"}}
+    # The interrupt's message sits where this run would have put its answer.
+    store.messages[4] = Message(
+        seq=4, role="user", content="never mind", tokens=10, created_at="t", run_id="r-newer"
+    )
+    store.chat["next_seq"] = 5
+    store.chat["active_run_id"] = "r-newer"
+    model = ScriptedModel()
+    outcome, _ = go(store, model, InlineSteps(saved))
+
+    assert model.requests == []
+    assert outcome["status"] == "failed"
+    assert outcome.get("error") == Failure.SUPERSEDED
+    assert "reply_seq" not in outcome
 
 
 def test_a_run_that_lost_the_chat_before_summarising_does_not_summarise():

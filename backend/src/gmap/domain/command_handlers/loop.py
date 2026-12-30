@@ -164,12 +164,15 @@ def _reply(
     run: Run, chats: ChatStore, model: Model, policy: ContextPolicy, today: str
 ) -> dict[str, Any]:
     seq = run["user_seq"] + 1
+    # Did this step run before and save its answer? Only this run's own message counts: after an
+    # interrupt, the user's new message has the seq the answer would have had.
+    saved_seq = chats.find_reply(run)
+    if saved_seq is not None:
+        return {"ok": True, "seq": saved_seq}
     chat = chats.load_chat(run)
-    messages = chats.load_messages(run, chat)
-    if messages and messages[-1]["seq"] >= seq:  # this step ran before and saved its answer
-        return {"ok": True, "seq": seq}
     if not _holds(chat, run):  # an interrupt took the chat: do not spend on an answer
         return {"ok": False, "code": Failure.SUPERSEDED}
+    messages = chats.load_messages(run, chat)
     if chat["ctx_tokens"] >= policy.hard_limit:
         return {"ok": False, "code": Failure.CONTEXT_TOO_LARGE}
 
