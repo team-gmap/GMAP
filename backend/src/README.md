@@ -102,7 +102,7 @@ def run_agent(run: Run, chats: ChatStore, model: Model, steps: Steps, policy: Co
 @dataclass(frozen=True)
 class Deps:                                # everything this function needs, typed as ports
     chats: ChatApi
-    stop: Callable[[str], None]
+    launch: Callable[[str, str, str, str], None]
 
 @cache                                     # built once per Lambda environment
 def deps() -> Deps:

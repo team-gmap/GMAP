@@ -38,7 +38,6 @@ class Deps:
     chats: ChatApi
     has_key: Callable[[str, str], bool]  # (owner, provider)
     launch: Callable[[str, str, str, str], None]  # (user, space, chat, run)
-    stop: Callable[[str], None]  # (run): stop its durable execution
 
 
 @cache
@@ -54,7 +53,7 @@ def deps() -> Deps:
     table = dynamodb.Table(os.environ["TABLE_NAME"])
     vault = SecretVault(table, boto3.client("kms", config=aws), os.environ["KMS_KEY_ID"])
     starter = LambdaRunStarter(boto3.client("lambda", config=aws), os.environ["AGENT_FUNCTION"])
-    return Deps(DynamoChatStore(table), vault.has, starter.start, starter.stop)
+    return Deps(DynamoChatStore(table), vault.has, starter.start)
 
 
 def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
@@ -116,11 +115,6 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
             500, "AGENT_START_FAILED", "The run was created but the agent could not be started."
         )
 
-    if cut_off:
-        try:  # saves money, nothing else: the old run is already shut out of the chat
-            d.stop(cut_off)
-        except Exception:
-            logger.exception("could not stop interrupted run %s", cut_off)
     logger.info('{"event": "run_started", "run_id": "%s", "chat_id": "%s"}', run_id, chat_id)
     started: dict[str, Any] = {
         "run_id": run_id,

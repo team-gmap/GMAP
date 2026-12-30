@@ -48,7 +48,6 @@ class Stack:
         self.results: list[Any] = []
         self.pending: list[dict[str, str]] = []  # runs Lambda has been told to start
         self.defer = False  # True: hold started runs until run_pending(), so others can overtake
-        self.stopped: list[str] = []
         monkeypatch.setattr("gmap.adapters.deepseek.BASE_URL", deepseek.url)
 
         def model_for(user_id: str) -> DeepSeekModel:
@@ -61,15 +60,12 @@ class Stack:
         monkeypatch.setattr(chats, "deps", lambda: chats.Deps(self.store))
         monkeypatch.setattr(memory, "deps", lambda: memory.Deps(self.store))
         monkeypatch.setattr(model_key, "deps", lambda: model_key.Deps(self.vault))
-        monkeypatch.setattr(cancel_run, "deps", lambda: cancel_run.Deps(self.store, self.stop))
+        monkeypatch.setattr(cancel_run, "deps", lambda: cancel_run.Deps(self.store))
         monkeypatch.setattr(
             start_run,
             "deps",
-            lambda: start_run.Deps(self.store, self.vault.has, self.launch, self.stop),
+            lambda: start_run.Deps(self.store, self.vault.has, self.launch),
         )
-
-    def stop(self, run_id: str) -> None:
-        self.stopped.append(run_id)
 
     def launch(self, user_id: str, space_id: str, chat_id: str, run_id: str) -> None:
         """What Lambda does after the asynchronous invoke, run here and now (or held back)."""
@@ -265,7 +261,6 @@ def test_a_run_that_is_cut_off_before_it_starts_working_spends_nothing(monkeypat
 
     status, second = s.send("make that Sydney", chat_id, interrupt=True)
     assert status == 202 and second["interrupted_run_id"] == first["run_id"]
-    assert s.stopped == [first["run_id"]]
 
     s.run_pending()  # the old run wakes up late; then the new one
 
@@ -344,7 +339,6 @@ def test_cancelling_stops_the_answer_and_frees_the_chat(monkeypatch, deepseek):
 
     status, body = s.cancel(first["run_id"])
     assert (status, body["status"]) == (200, "cancelled")
-    assert s.stopped == [first["run_id"]]
 
     s.run_pending()  # the cancelled run wakes up late and finds the chat is not its own
     assert deepseek.seen == []

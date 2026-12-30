@@ -175,16 +175,12 @@ class World:
         self.vault = FakeVault(has_key=has_key)
         self.launched: list[tuple[str, str, str, str]] = []
         self.launch_error: Exception | None = None
-        self.stopped: list[str] = []
-        self.stop_error: Exception | None = None
         monkeypatch.setattr(
             start_run_handler,
             "deps",
-            lambda: start_run_handler.Deps(self.api, self.vault.has, self.launch, self.stop),
+            lambda: start_run_handler.Deps(self.api, self.vault.has, self.launch),
         )
-        monkeypatch.setattr(
-            cancel_run_handler, "deps", lambda: cancel_run_handler.Deps(self.api, self.stop)
-        )
+        monkeypatch.setattr(cancel_run_handler, "deps", lambda: cancel_run_handler.Deps(self.api))
         monkeypatch.setattr(chats_handler, "deps", lambda: chats_handler.Deps(self.api))
         monkeypatch.setattr(memory_handler, "deps", lambda: memory_handler.Deps(self.api))
         monkeypatch.setattr(model_key_handler, "deps", lambda: model_key_handler.Deps(self.vault))
@@ -193,11 +189,6 @@ class World:
         if self.launch_error:
             raise self.launch_error
         self.launched.append((user_id, space_id, chat_id, run_id))
-
-    def stop(self, run_id: str) -> None:
-        if self.stop_error:
-            raise self.stop_error
-        self.stopped.append(run_id)
 
     def send(self, prompt: Any = "hello", *, chat: bool = True, **more: Any) -> tuple[int, Any]:
         body: dict[str, Any] = {"prompt": prompt, **more}
@@ -355,25 +346,11 @@ def test_an_interrupt_takes_over_a_chat_that_is_still_being_answered(world):
     assert world.launched[0][3] == body["run_id"]
 
 
-def test_the_run_that_was_cut_off_is_stopped_so_it_stops_costing_money(world):
-    world.send("actually, make it Sydney", interrupt=True)
-    assert world.stopped == ["r-old"]
-
-
 def test_an_interrupt_of_a_chat_with_nothing_running_is_an_ordinary_start(world):
     world.api.interrupts = None
     status, body = world.send("hello again", interrupt=True)
 
     assert status == 202 and "interrupted_run_id" not in body
-    assert world.stopped == []
-
-
-def test_failing_to_stop_the_old_run_does_not_fail_the_new_one(world):
-    world.stop_error = RuntimeError("AccessDenied")
-    status, body = world.send("actually, make it Sydney", interrupt=True)
-
-    assert status == 202 and body["interrupted_run_id"] == "r-old"
-    assert len(world.launched) == 1
 
 
 @pytest.mark.parametrize("flag", ["yes", 1, None, []])
@@ -394,7 +371,7 @@ def test_nobody_can_interrupt_a_chat_that_is_not_theirs(world):
     status, _ = answer(start_run_handler.handler(e, None))
 
     assert status == 404
-    assert world.stopped == [] and world.launched == []
+    assert world.launched == []
 
 
 # --- cancelling a run --------------------------------------------------------------------
@@ -418,7 +395,6 @@ def test_cancelling_a_running_run_stops_it(world):
     status, body = cancel(run_id)
 
     assert (status, body["status"], body["run_id"]) == (200, "cancelled", run_id)
-    assert world.stopped == [run_id]
 
 
 def test_cancelling_a_run_that_has_already_ended_changes_nothing_and_says_so(world):
@@ -426,14 +402,13 @@ def test_cancelling_a_run_that_has_already_ended_changes_nothing_and_says_so(wor
     status, body = cancel(run_id)
 
     assert (status, body["status"]) == (200, "done")
-    assert world.stopped == []
 
 
 def test_nobody_can_cancel_someone_elses_run(world):
     run_id = a_run(world)
     status, body = cancel(run_id, sub="bob")
     assert status == 404 and is_problem(body, 404, "NOT_FOUND")
-    assert world.stopped == []
+    assert world.api.statuses[run_id]["status"] == "running"
 
 
 @pytest.mark.parametrize("run_id", ["r-short", "c-" + "a" * 22, "../x"])

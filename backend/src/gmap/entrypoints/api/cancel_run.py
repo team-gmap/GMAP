@@ -1,8 +1,10 @@
-"""POST /v1/runs/{run_id}/cancel: stop an answer that is being written, with no new message."""
+"""POST /v1/runs/{run_id}/cancel: stop an answer that is being written, with no new message.
 
-import logging
+This only takes the chat away from the run. The agent looks at the chat every few seconds while
+the model writes, sees that it lost it, and hangs up on the model (see command_handlers/loop.py).
+"""
+
 import os
-from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cache
 from typing import Any
@@ -13,14 +15,10 @@ from gmap.domain.ports.chat_ports import ChatApi
 from gmap.entrypoints.api.chats import run_view
 from gmap.entrypoints.api.http import aws_config, not_found, reply, unauthorised, verified_user
 
-logger = logging.getLogger(__name__)
-logger.setLevel(logging.INFO)
-
 
 @dataclass(frozen=True)
 class Deps:
     chats: ChatApi
-    stop: Callable[[str], None]
 
 
 @cache
@@ -28,12 +26,9 @@ def deps() -> Deps:
     import boto3
 
     from gmap.adapters.dynamo_chats import DynamoChatStore
-    from gmap.adapters.lambda_runs import LambdaRunStarter
 
-    aws = aws_config()
-    dynamodb: Any = boto3.resource("dynamodb", config=aws)  # no type stubs
-    starter = LambdaRunStarter(boto3.client("lambda", config=aws), os.environ["AGENT_FUNCTION"])
-    return Deps(DynamoChatStore(dynamodb.Table(os.environ["TABLE_NAME"])), starter.stop)
+    dynamodb: Any = boto3.resource("dynamodb", config=aws_config())  # no type stubs
+    return Deps(DynamoChatStore(dynamodb.Table(os.environ["TABLE_NAME"])))
 
 
 def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
@@ -46,13 +41,8 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     assert run_id is not None
     d = deps()
     try:
-        stopped = d.chats.cancel_run(user_id, PERSONAL_SPACE, run_id)
+        d.chats.cancel_run(user_id, PERSONAL_SPACE, run_id)
         status = d.chats.get_run(user_id, PERSONAL_SPACE, run_id)
     except LookupError:
         return not_found()
-    if stopped:
-        try:  # saves money, nothing else: the run is already shut out of the chat
-            d.stop(run_id)
-        except Exception:
-            logger.exception("could not stop cancelled run %s", run_id)
     return reply(200, run_view(status))

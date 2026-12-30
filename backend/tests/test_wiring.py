@@ -33,10 +33,10 @@ def test_every_function_builds_from_the_settings_terraform_gives_it(aws_settings
     assert agent_run.deps().model_for("u1") is not None
     assert chats.deps().chats is not None
     assert memory.deps().chats is not None
-    assert cancel_run.deps().stop is not None
+    assert cancel_run.deps().chats is not None
     assert model_key.deps().vault is not None
     assert start_run.deps().has_key is not None
-    assert start_run.deps().stop is not None
+    assert start_run.deps().launch is not None
 
 
 def test_a_missing_setting_fails_at_start_up_naming_it(monkeypatch):

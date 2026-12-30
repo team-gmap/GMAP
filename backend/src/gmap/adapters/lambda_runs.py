@@ -22,18 +22,3 @@ class LambdaRunStarter:
                 {"user_id": user_id, "space_id": space_id, "chat_id": chat_id, "run_id": run_id}
             ),
         )
-
-    def stop(self, run_id: str) -> None:
-        """Stop the run's durable execution, if it is still going. This saves money and nothing
-        else: a run that was interrupted is already shut out of the chat by the store, so it
-        cannot write whatever it does until it stops."""
-        found = self._client.list_durable_executions_by_function(
-            FunctionName=self._function,
-            Qualifier=self._alias,
-            DurableExecutionName=run_id,
-            Statuses=["RUNNING"],
-        )
-        for execution in found["DurableExecutions"]:
-            self._client.stop_durable_execution(
-                DurableExecutionArn=execution["DurableExecutionArn"]
-            )

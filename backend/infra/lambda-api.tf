@@ -13,18 +13,6 @@ locals {
   # Build first: bash scripts/build_lambda.sh. The zip lands in infra/build/ (git-ignored).
   lambda_package = "${path.module}/build/lambda.zip"
 
-  # 停掉一个 durable 执行（打断或取消时用，只为省钱：被打断的 run 已经被 store 挡在对话外面，写不了任何东西）。
-  # Stopping a durable execution (on interrupt or cancel). It only saves money: an interrupted run is already shut
-  # out of the chat by the store and cannot write.
-  stop_agent_statement = {
-    Effect = "Allow"
-    Action = ["lambda:ListDurableExecutionsByFunction", "lambda:StopDurableExecution"]
-    Resource = [
-      aws_lambda_function.agent_run.arn,
-      "${aws_lambda_function.agent_run.arn}:*",
-    ]
-  }
-
   api_functions = {
     "start-run" = {
       description = "POST /v1/runs: save the prompt, start the agent, or take the chat over from a running one"
@@ -35,15 +23,14 @@ locals {
         # 只能调 agent 的 live 别名，不能调 $LATEST，也不能调别的函数。
         # Only the agent's live alias: not $LATEST, no other function.
         { Effect = "Allow", Action = "lambda:InvokeFunction", Resource = aws_lambda_alias.agent_run_live.arn },
-        local.stop_agent_statement,
       ]
     }
     "cancel-run" = {
       description = "POST /v1/runs/{run_id}/cancel: stop an answer, send nothing new"
       handler     = "gmap.entrypoints.api.cancel_run.handler"
-      policy_name = "chats-runs-and-stop-agent"
+      policy_name = "chats-and-runs"
       actions     = ["dynamodb:GetItem", "dynamodb:UpdateItem"]
-      extra       = [local.stop_agent_statement]
+      extra       = []
     }
     "chats" = {
       description = "Read chats, messages and run status"
