@@ -28,16 +28,12 @@ POST /v1/runs {"prompt", "chat_id"?, "interrupt"?}
 
 | Path | Contents |
 |---|---|
-| `src/gmap/entrypoints/` | Lambda entry points: `api/` (the 5 functions behind API Gateway), `agent/` (the agent) |
-| `src/gmap/domain/` | The business code: `model/` (data and pure rules), `command_handlers/` (the agent loop, learning), `ports/` (interfaces), `exceptions/` |
-| `src/gmap/adapters/` | What implements the ports: DynamoDB, KMS, DeepSeek, Lambda, durable steps |
+| `src/gmap/` | The code of every Lambda, in hexagonal architecture: `entrypoints/`, `domain/`, `adapters/`. **Read [src/README.md](src/README.md) before writing code** |
 | `tests/` | pytest, including moto-backed DynamoDB and KMS tests |
 | `scripts/` | `build_lambda.sh` (builds the package), `chat.py` (talk to a deployed stack) |
 | `infra/` | Terraform, one file per concern, named `service-purpose.tf`; naming rules in [infra/README.md](infra/README.md) |
 
-The layout follows [AWS's hexagonal architecture example](https://docs.aws.amazon.com/prescriptive-guidance/latest/patterns/structure-a-python-project-in-hexagonal-architecture-using-aws-lambda.html). `domain/` never imports `adapters/` or `entrypoints/`; a figure that belongs to one model or AWS service (such as DeepSeek's context length) lives in its adapter.
-
-Layer rules (what may import what) are in `docs/architecture.md` of the local docs and `.claude/layers.json`; run the check before a pull request.
+Where code goes, what may import what and how to do common tasks are in [src/README.md](src/README.md); `tests/test_layers.py` checks the import rules.
 
 ## API
 

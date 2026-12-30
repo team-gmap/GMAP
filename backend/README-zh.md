@@ -27,16 +27,12 @@ POST /v1/runs {"prompt", "chat_id"?, "interrupt"?}
 
 | 目录 / 文件 | 内容 |
 |---|---|
-| `src/gmap/entrypoints/` | Lambda 入口：`api/`（API Gateway 后面的 5 个接口）、`agent/`（agent） |
-| `src/gmap/domain/` | 业务代码：`model/`（数据和纯规则）、`command_handlers/`（agent 循环、学习）、`ports/`（接口）、`exceptions/`（异常） |
-| `src/gmap/adapters/` | 接口的实现：DynamoDB、KMS、DeepSeek、Lambda、durable step |
+| `src/gmap/` | 所有 Lambda 的代码，六边形架构：`entrypoints/`、`domain/`、`adapters/`。**写代码前先看 [src/README-zh.md](src/README-zh.md)** |
 | `tests/` | pytest，包含用 moto 的 DynamoDB 和 KMS 测试 |
 | `scripts/` | `build_lambda.sh`（打包）、`chat.py`（和已部署的环境对话） |
 | `infra/` | Terraform，一个文件管一类资源；命名规则见 [infra/README-zh.md](infra/README-zh.md) |
 
-目录结构照 [AWS 的六边形架构示例](https://docs.aws.amazon.com/prescriptive-guidance/latest/patterns/structure-a-python-project-in-hexagonal-architecture-using-aws-lambda.html)。`domain/` 不 import `adapters/` 和 `entrypoints/`；某个模型或 AWS 服务特有的数字（如 DeepSeek 的上下文长度）放在它自己的 adapter 里。
-
-分层规则（谁可以引用谁）在本地文档 `docs/architecture.md` 和 `.claude/layers.json` 里，提 pull request 前先跑检查。
+代码放哪、谁可以 import 谁、常见任务怎么做，都写在 [src/README-zh.md](src/README-zh.md)；`tests/test_layers.py` 会检查 import 规则。
 
 ## API
 
