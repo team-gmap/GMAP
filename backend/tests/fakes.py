@@ -3,10 +3,10 @@
 from collections.abc import Callable
 from typing import Any
 
-from gmap.domain.chat import Chat, Message, NewReply, Summary
-from gmap.domain.memory import Learned, Memory
-from gmap.domain.run import Outcome, Run, Usage, WorkspaceKind
-from gmap.ports.agent_ports import StepFailed, Superseded, Transient
+from gmap.domain.exceptions.agent_exceptions import StepFailed, Superseded, Transient
+from gmap.domain.model.chat import Chat, Message, NewReply, Summary
+from gmap.domain.model.memory import Learned, Memory
+from gmap.domain.model.run import Outcome, Run, Usage, WorkspaceKind
 
 CHAT_ID = "c-test"
 USER_ID = "user-1"

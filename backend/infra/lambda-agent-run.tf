@@ -1,11 +1,11 @@
-# 主 agent（Lambda Durable Functions，代码在 src/gmap/handlers/agent_run.py）。设计文档第 3 节。
+# 主 agent（Lambda Durable Functions，代码在 src/gmap/entrypoints/agent/agent_run.py）。设计文档第 3 节。
 # 一次 run = 一次 durable 执行 = 回答一条用户消息：必要时先压缩历史 → 调模型 → 存回复 → 交还对话 → 再学习用户的习惯。
-# 只由启动 Lambda 异步调用，走 live 别名。归 David。
+# 只由启动 Lambda 异步调用，走 live 别名。
 # Durable 只能在建函数时打开：改 durable_config 会删掉函数重建（连同版本和别名）。
-# Main agent on Lambda Durable Functions (code in src/gmap/handlers/agent_run.py). Design doc section 3.
+# Main agent on Lambda Durable Functions (code in src/gmap/entrypoints/agent/agent_run.py). Design doc section 3.
 # One run = one durable execution = one answer to one user message: compact the history if needed -> call the
 # model -> save the reply -> hand the chat back -> then learn the user's habits.
-# Invoked only by the start Lambda, asynchronously, through the live alias. David owns it.
+# Invoked only by the start Lambda, asynchronously, through the live alias.
 # Durable execution can only be turned on when a function is created: changing durable_config replaces the
 # function (with its versions and alias).
 
@@ -72,7 +72,7 @@ resource "aws_lambda_function" "agent_run" {
   role             = aws_iam_role.agent_run.arn
   description      = "Answers one chat message, then learns from it. Durable: checkpoints each step."
   runtime          = "python3.14" # Durable 只支持 python3.13 / 3.14 / durable needs python3.13 or 3.14
-  handler          = "gmap.handlers.agent_run.handler"
+  handler          = "gmap.entrypoints.agent.agent_run.handler"
   filename         = local.lambda_package # 见 lambda-api.tf / see lambda-api.tf
   source_code_hash = filebase64sha256(local.lambda_package)
   memory_size      = 512

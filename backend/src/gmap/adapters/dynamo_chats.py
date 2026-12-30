@@ -28,13 +28,13 @@ from typing import Any
 
 from botocore.exceptions import ClientError
 
-from gmap.domain.chat import Chat, Message, MessagePage, NewReply, RunStatus, Summary
-from gmap.domain.context import message_tokens
-from gmap.domain.ids import new_id
-from gmap.domain.memory import MAX_MEMORIES, Learned, Memory, memory_id_for
-from gmap.domain.run import RUN_LEASE_SECONDS, Failure, Outcome, Run, WorkspaceKind
-from gmap.ports.agent_ports import Superseded
-from gmap.ports.chat_ports import ChatBusy, ChatNotFound
+from gmap.domain.exceptions.agent_exceptions import Superseded
+from gmap.domain.exceptions.chat_exceptions import ChatBusy, ChatNotFound
+from gmap.domain.model.chat import Chat, Message, MessagePage, NewReply, RunStatus, Summary
+from gmap.domain.model.context import message_tokens
+from gmap.domain.model.ids import new_id
+from gmap.domain.model.memory import MAX_MEMORIES, Learned, Memory, memory_id_for
+from gmap.domain.model.run import RUN_LEASE_SECONDS, Failure, Outcome, Run, WorkspaceKind
 
 DEFAULT_TITLE = "New chat"
 TITLE_CHARS = 60

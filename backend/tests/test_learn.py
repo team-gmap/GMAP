@@ -1,10 +1,10 @@
 import json
 from datetime import UTC, datetime
 
-from gmap.agent.learn import learn
-from gmap.domain.context import ContextPolicy
-from gmap.domain.run import Failure, Outcome
-from gmap.ports.agent_ports import ModelRefused, ModelUnavailable
+from gmap.domain.command_handlers.learn import learn
+from gmap.domain.exceptions.agent_exceptions import ModelRefused, ModelUnavailable
+from gmap.domain.model.context import ContextPolicy
+from gmap.domain.model.run import Failure, Outcome
 from tests.fakes import FakeChatStore, InlineSteps, ScriptedModel, model_reply
 
 NOW = datetime(2026, 12, 18, 9, 30, tzinfo=UTC)

@@ -1,8 +1,8 @@
 from typing import Protocol
 
-from gmap.domain.chat import Chat, Message, MessagePage, NewReply, RunStatus, Summary
-from gmap.domain.memory import Learned, Memory
-from gmap.domain.run import Outcome, Run
+from gmap.domain.model.chat import Chat, Message, MessagePage, NewReply, RunStatus, Summary
+from gmap.domain.model.memory import Learned, Memory
+from gmap.domain.model.run import Outcome, Run
 
 
 class ChatStore(Protocol):
@@ -43,14 +43,6 @@ class ChatStore(Protocol):
         """Record how the run ended and let go of the chat, if the run still holds it. Safe to
         repeat. A run that was interrupted or cancelled keeps that status."""
         ...
-
-
-class ChatNotFound(LookupError):
-    """No such chat for this owner: the same answer if it never existed or is someone else's."""
-
-
-class ChatBusy(Exception):
-    """A reply to an earlier message is still being written."""
 
 
 class ChatApi(Protocol):

@@ -12,11 +12,12 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
-from gmap.domain.context import ContextPolicy
-from gmap.domain.memory import learn_request, parse_learned, wants_to_remember
-from gmap.domain.run import Outcome, Run
-from gmap.ports.agent_ports import Model, ModelRefused, StepFailed, Steps
-from gmap.ports.chat_ports import ChatStore
+from gmap.domain.exceptions.agent_exceptions import ModelRefused, StepFailed
+from gmap.domain.model.context import ContextPolicy
+from gmap.domain.model.memory import learn_request, parse_learned, wants_to_remember
+from gmap.domain.model.run import Outcome, Run
+from gmap.domain.ports.agent_ports import Model, Steps
+from gmap.domain.ports.chat_ports import ChatStore
 
 
 def _utc_now() -> datetime:

@@ -3,7 +3,8 @@ so this catches a wrong name or missing setting without an account."""
 
 import pytest
 
-from gmap.handlers import agent_run, cancel_run, chats, memory, model_key, start_run
+from gmap.entrypoints.agent import agent_run
+from gmap.entrypoints.api import cancel_run, chats, memory, model_key, start_run
 
 ENVIRONMENT = {
     "AWS_DEFAULT_REGION": "ap-southeast-2",

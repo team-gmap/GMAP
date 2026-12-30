@@ -9,7 +9,7 @@ class Message(TypedDict):
     seq: int  # 1, 2, 3 ... in the order the chat happened; never reused
     role: str  # "user" or "assistant"
     content: str
-    tokens: int  # what this message costs in the model's context (see domain.context)
+    tokens: int  # what this message costs in the model's context (see domain/model/context.py)
     created_at: str  # ISO 8601, UTC
     run_id: str  # the run that wrote it
     truncated: NotRequired[bool]  # the model hit its output limit part-way

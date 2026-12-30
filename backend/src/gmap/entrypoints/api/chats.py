@@ -10,10 +10,12 @@ from dataclasses import dataclass
 from functools import cache
 from typing import Any
 
-from gmap.domain.chat import Chat, Message, RunStatus
-from gmap.domain.ids import is_chat_id, is_run_id
-from gmap.domain.run import FAILURE_TEXT, PERSONAL_SPACE, STATUS_TEXT, Failure
-from gmap.handlers.http import (
+from gmap.domain.exceptions.chat_exceptions import ChatNotFound
+from gmap.domain.model.chat import Chat, Message, RunStatus
+from gmap.domain.model.ids import is_chat_id, is_run_id
+from gmap.domain.model.run import FAILURE_TEXT, PERSONAL_SPACE, STATUS_TEXT, Failure
+from gmap.domain.ports.chat_ports import ChatApi
+from gmap.entrypoints.api.http import (
     aws_config,
     bad_request,
     int_param,
@@ -22,7 +24,6 @@ from gmap.handlers.http import (
     unauthorised,
     verified_user,
 )
-from gmap.ports.chat_ports import ChatApi, ChatNotFound
 
 # (default, least, most) for int_param
 CHATS_PER_PAGE = (30, 1, 100)

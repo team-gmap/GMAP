@@ -9,10 +9,9 @@ import math
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from gmap.domain.chat import Chat, Message, Summary
-from gmap.domain.memory import MEMORY_NOTE, Memory
+from gmap.domain.model.chat import Chat, Message, Summary
+from gmap.domain.model.memory import MEMORY_NOTE, Memory
 
-MODEL_WINDOW_TOKENS = 1_000_000  # DeepSeek's context length
 MESSAGE_OVERHEAD_TOKENS = 6  # role markers and separators around each message
 MEMORY_TOKENS = 4_000  # most of the request that notes about the user may take
 
@@ -60,8 +59,8 @@ class ContextPolicy:
     def __post_init__(self) -> None:
         if not 0 < self.keep_recent < self.compact_at:
             raise ValueError("keep_recent must be positive and below compact_at")
-        if not self.compact_at < self.hard_limit <= MODEL_WINDOW_TOKENS:
-            raise ValueError("compact_at must be below hard_limit, which must fit the window")
+        if not self.compact_at < self.hard_limit:
+            raise ValueError("compact_at must be below hard_limit")
         limits = (self.summary_max, self.reply_max, self.max_messages)
         if min(limits + (self.memory_tokens, self.learn_every, self.learn_max)) <= 0:
             raise ValueError("limits must be positive")

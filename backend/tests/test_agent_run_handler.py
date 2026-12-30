@@ -6,11 +6,11 @@ import json
 import pytest
 from aws_durable_execution_sdk_python_testing.runner import DurableFunctionTestRunner
 
-from gmap.domain.context import ContextPolicy
-from gmap.domain.run import Failure
-from gmap.handlers import agent_run
-from gmap.handlers.agent_run import Deps, handler
-from gmap.ports.agent_ports import ModelRefused, ModelUnavailable
+from gmap.domain.exceptions.agent_exceptions import ModelRefused, ModelUnavailable
+from gmap.domain.model.context import ContextPolicy
+from gmap.domain.model.run import Failure
+from gmap.entrypoints.agent import agent_run
+from gmap.entrypoints.agent.agent_run import Deps, handler
 from tests.fakes import CHAT_ID, USER_ID, FakeChatStore, ScriptedModel, model_reply
 
 SMALL_CHAT = [("user", "hi", 10), ("assistant", "hello", 10), ("user", "what is 2+2?", 10)]

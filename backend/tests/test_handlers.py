@@ -6,15 +6,15 @@ from typing import Any
 
 import pytest
 
-from gmap.domain.chat import Chat, Message, MessagePage, RunStatus
-from gmap.domain.ids import new_id
-from gmap.domain.memory import Memory, memory_id_for
-from gmap.handlers import cancel_run as cancel_run_handler
-from gmap.handlers import chats as chats_handler
-from gmap.handlers import memory as memory_handler
-from gmap.handlers import model_key as model_key_handler
-from gmap.handlers import start_run as start_run_handler
-from gmap.ports.chat_ports import ChatBusy, ChatNotFound
+from gmap.domain.exceptions.chat_exceptions import ChatBusy, ChatNotFound
+from gmap.domain.model.chat import Chat, Message, MessagePage, RunStatus
+from gmap.domain.model.ids import new_id
+from gmap.domain.model.memory import Memory, memory_id_for
+from gmap.entrypoints.api import cancel_run as cancel_run_handler
+from gmap.entrypoints.api import chats as chats_handler
+from gmap.entrypoints.api import memory as memory_handler
+from gmap.entrypoints.api import model_key as model_key_handler
+from gmap.entrypoints.api import start_run as start_run_handler
 
 ALICE = "alice-sub"
 SECRET = "sk-very-secret-key-123456"

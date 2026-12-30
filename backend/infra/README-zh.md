@@ -43,7 +43,7 @@ GMAP 后端在 AWS 上的全部资源都在这个目录里。怎么打包和部�
 
 | 在哪里 | 接口函数 | agent |
 |---|---|---|
-| 入口文件 `src/gmap/handlers/` | `start_run.py` | `agent_run.py` |
+| 入口文件 `src/gmap/entrypoints/` | `api/start_run.py` | `agent/agent_run.py` |
 | Terraform 文件 | `lambda-api.tf` | `lambda-agent-run.tf` |
 | Terraform 地址 | `aws_lambda_function.api["start-run"]` | `aws_lambda_function.agent_run` |
 | AWS 上的函数、角色 | `gmap-dev-start-run` | `gmap-dev-agent-run` |

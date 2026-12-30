@@ -1,6 +1,6 @@
 import time
 
-from gmap.domain.ids import is_chat_id, is_run_id, new_id
+from gmap.domain.model.ids import is_chat_id, is_run_id, new_id
 
 
 def test_ids_have_a_prefix_and_a_fixed_shape():

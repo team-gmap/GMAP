@@ -13,10 +13,12 @@ from dataclasses import dataclass
 from functools import cache
 from typing import Any
 
-from gmap.domain.chat import MAX_MESSAGE_CHARS
-from gmap.domain.ids import is_chat_id, new_id
-from gmap.domain.run import FAILURE_TEXT, PERSONAL_SPACE, Failure
-from gmap.handlers.http import (
+from gmap.domain.exceptions.chat_exceptions import ChatBusy, ChatNotFound
+from gmap.domain.model.chat import MAX_MESSAGE_CHARS
+from gmap.domain.model.ids import is_chat_id, new_id
+from gmap.domain.model.run import FAILURE_TEXT, PERSONAL_SPACE, Failure
+from gmap.domain.ports.chat_ports import ChatApi
+from gmap.entrypoints.api.http import (
     aws_config,
     bad_request,
     json_object,
@@ -26,7 +28,6 @@ from gmap.handlers.http import (
     unauthorised,
     verified_user,
 )
-from gmap.ports.chat_ports import ChatApi, ChatBusy, ChatNotFound
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)

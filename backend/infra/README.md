@@ -43,7 +43,7 @@ One function uses the same words everywhere; only hyphens and underscores differ
 
 | Where | Endpoint function | Agent |
 |---|---|---|
-| Entry file in `src/gmap/handlers/` | `start_run.py` | `agent_run.py` |
+| Entry file in `src/gmap/entrypoints/` | `api/start_run.py` | `agent/agent_run.py` |
 | Terraform file | `lambda-api.tf` | `lambda-agent-run.tf` |
 | Terraform address | `aws_lambda_function.api["start-run"]` | `aws_lambda_function.agent_run` |
 | Function and role in AWS | `gmap-dev-start-run` | `gmap-dev-agent-run` |

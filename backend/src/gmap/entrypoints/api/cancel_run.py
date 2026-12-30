@@ -7,11 +7,11 @@ from dataclasses import dataclass
 from functools import cache
 from typing import Any
 
-from gmap.domain.ids import is_run_id
-from gmap.domain.run import PERSONAL_SPACE
-from gmap.handlers.chats import run_view
-from gmap.handlers.http import aws_config, not_found, reply, unauthorised, verified_user
-from gmap.ports.chat_ports import ChatApi
+from gmap.domain.model.ids import is_run_id
+from gmap.domain.model.run import PERSONAL_SPACE
+from gmap.domain.ports.chat_ports import ChatApi
+from gmap.entrypoints.api.chats import run_view
+from gmap.entrypoints.api.http import aws_config, not_found, reply, unauthorised, verified_user
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)

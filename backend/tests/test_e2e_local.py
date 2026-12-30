@@ -16,8 +16,9 @@ from moto import mock_aws
 from gmap.adapters.deepseek import DeepSeekModel
 from gmap.adapters.dynamo_chats import DynamoChatStore
 from gmap.adapters.secrets import SecretVault
-from gmap.domain.context import COMPACT_INSTRUCTION, ContextPolicy
-from gmap.handlers import agent_run, cancel_run, chats, memory, model_key, start_run
+from gmap.domain.model.context import COMPACT_INSTRUCTION, ContextPolicy
+from gmap.entrypoints.agent import agent_run
+from gmap.entrypoints.api import cancel_run, chats, memory, model_key, start_run
 from tests.test_deepseek import Fake, completion
 from tests.test_handlers import ALICE, answer, event
 

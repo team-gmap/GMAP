@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from functools import cache
 from typing import Any, Protocol
 
-from gmap.handlers.http import (
+from gmap.entrypoints.api.http import (
     aws_config,
     bad_request,
     json_object,

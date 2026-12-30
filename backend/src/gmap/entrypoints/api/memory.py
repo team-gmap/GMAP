@@ -11,10 +11,10 @@ from dataclasses import dataclass
 from functools import cache
 from typing import Any
 
-from gmap.domain.memory import Memory
-from gmap.domain.run import PERSONAL_SPACE
-from gmap.handlers.http import aws_config, not_found, reply, unauthorised, verified_user
-from gmap.ports.chat_ports import ChatApi
+from gmap.domain.model.memory import Memory
+from gmap.domain.model.run import PERSONAL_SPACE
+from gmap.domain.ports.chat_ports import ChatApi
+from gmap.entrypoints.api.http import aws_config, not_found, reply, unauthorised, verified_user
 
 MEMORY_ID = re.compile(r"m-[0-9a-f]{20}")
 

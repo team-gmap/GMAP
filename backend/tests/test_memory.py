@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from gmap.domain.memory import (
+from gmap.domain.model.memory import (
     MAX_MEMORIES,
     MAX_MEMORY_CHARS,
     Memory,

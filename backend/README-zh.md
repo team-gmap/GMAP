@@ -27,10 +27,14 @@ POST /v1/runs {"prompt", "chat_id"?, "interrupt"?}
 
 | 目录 / 文件 | 内容 |
 |---|---|
-| `src/gmap/` | 代码：`domain/`（纯规则）、`ports/`（接口）、`agent/`（循环）、`adapters/`（DynamoDB、KMS、DeepSeek、Lambda）、`handlers/`（入口） |
+| `src/gmap/entrypoints/` | Lambda 入口：`api/`（API Gateway 后面的 5 个接口）、`agent/`（agent） |
+| `src/gmap/domain/` | 业务代码：`model/`（数据和纯规则）、`command_handlers/`（agent 循环、学习）、`ports/`（接口）、`exceptions/`（异常） |
+| `src/gmap/adapters/` | 接口的实现：DynamoDB、KMS、DeepSeek、Lambda、durable step |
 | `tests/` | pytest，包含用 moto 的 DynamoDB 和 KMS 测试 |
 | `scripts/` | `build_lambda.sh`（打包）、`chat.py`（和已部署的环境对话） |
 | `infra/` | Terraform，一个文件管一类资源；命名规则见 [infra/README-zh.md](infra/README-zh.md) |
+
+目录结构照 [AWS 的六边形架构示例](https://docs.aws.amazon.com/prescriptive-guidance/latest/patterns/structure-a-python-project-in-hexagonal-architecture-using-aws-lambda.html)。`domain/` 不 import `adapters/` 和 `entrypoints/`；某个模型或 AWS 服务特有的数字（如 DeepSeek 的上下文长度）放在它自己的 adapter 里。
 
 分层规则（谁可以引用谁）在本地文档 `docs/architecture.md` 和 `.claude/layers.json` 里，提 pull request 前先跑检查。
 
@@ -403,7 +407,7 @@ curl -X POST "$runs_url" -H "Authorization: $id_token" -H "Content-Type: applica
 
 ## 加一个接口
 
-1. 在 `src/gmap/handlers/<名字>.py` 写 handler，照着 `cancel_run.py` 写：用 `verified_user` 验证用户，只在所有者的分区下查数据，用 `reply` / `problem` 返回。
+1. 在 `src/gmap/entrypoints/api/<名字>.py` 写 handler，照着 `cancel_run.py` 写：用 `verified_user` 验证用户，只在所有者的分区下查数据，用 `reply` / `problem` 返回。
 2. 在 `infra/lambda-api.tf` 里，除非已有的函数合适，否则往 `api_functions` 加一个函数（handler、策略名 `policy_name` 和它需要的 DynamoDB / KMS 权限），再往 `routes` 加这个接口（函数、方法、路径、调用权限的路径）。角色、日志组、集成、调用权限和 deployment trigger 都由这些条目生成。路径是新的，还要加路径资源和 `path_ids` 里的 id。
 3. 重新打包，再 `terraform plan`。
 

@@ -10,7 +10,7 @@ from aws_durable_execution_sdk_python.retries import (
     create_retry_strategy,
 )
 
-from gmap.ports.agent_ports import StepFailed, Transient
+from gmap.domain.exceptions.agent_exceptions import StepFailed, Transient
 
 # Left alone, the SDK tries a failed step 6 times, whatever went wrong. Always pass a config.
 NO_RETRY = StepConfig(retry_strategy=RetryPresets.none())
@@ -37,7 +37,7 @@ class DurableSteps:
         try:
             return self._context.step(lambda _: fn(), name=name, config=config)
         except StepError as error:
-            # The SDK names our own classes in full ("gmap.ports.agent_ports.ModelUnavailable")
+            # The SDK names our own classes in full ("gmap.domain.exceptions...ModelUnavailable")
             # and builtins by their short name. The port promises the class name.
             # Not chained: the original message could carry something we must not log.
             raise StepFailed(name, error.error_type.rsplit(".", 1)[-1]) from None

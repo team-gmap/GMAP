@@ -13,11 +13,11 @@ import pytest
 from moto import mock_aws
 
 from gmap.adapters.dynamo_chats import DynamoChatStore, message_sk, owner_key
-from gmap.domain.chat import NewReply, Summary
-from gmap.domain.memory import Learned, memory_id_for
-from gmap.domain.run import RUN_LEASE_SECONDS, Failure, Outcome
-from gmap.ports.agent_ports import Superseded
-from gmap.ports.chat_ports import ChatBusy, ChatNotFound
+from gmap.domain.exceptions.agent_exceptions import Superseded
+from gmap.domain.exceptions.chat_exceptions import ChatBusy, ChatNotFound
+from gmap.domain.model.chat import NewReply, Summary
+from gmap.domain.model.memory import Learned, memory_id_for
+from gmap.domain.model.run import RUN_LEASE_SECONDS, Failure, Outcome
 
 ALICE, BOB, SPACE = "alice-sub", "bob-sub", "personal"
 

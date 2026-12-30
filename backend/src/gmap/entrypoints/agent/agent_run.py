@@ -16,12 +16,12 @@ from typing import Any
 from aws_durable_execution_sdk_python import DurableContext, durable_execution
 
 from gmap.adapters.durable_steps import DurableSteps
-from gmap.agent.learn import learn
-from gmap.agent.loop import run_agent
-from gmap.domain.context import ContextPolicy
-from gmap.handlers.config import policy_from_env
-from gmap.ports.agent_ports import Model
-from gmap.ports.chat_ports import ChatStore
+from gmap.domain.command_handlers.learn import learn
+from gmap.domain.command_handlers.loop import run_agent
+from gmap.domain.model.context import ContextPolicy
+from gmap.domain.ports.agent_ports import Model
+from gmap.domain.ports.chat_ports import ChatStore
+from gmap.entrypoints.agent.config import policy_from_env
 
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
@@ -41,7 +41,7 @@ def deps() -> Deps:
     import boto3
     from botocore.config import Config
 
-    from gmap.adapters.deepseek import DeepSeekModel
+    from gmap.adapters.deepseek import CONTEXT_WINDOW_TOKENS, DeepSeekModel
     from gmap.adapters.dynamo_chats import DynamoChatStore
     from gmap.adapters.secrets import SecretVault
 
@@ -59,7 +59,8 @@ def deps() -> Deps:
         # The key is read from the vault inside the step that calls the model, then dropped.
         return DeepSeekModel(lambda: vault.load(f"USER#{user_id}", "deepseek"), model_name)
 
-    return Deps(DynamoChatStore(table), model_for, policy_from_env(os.environ))
+    policy = policy_from_env(os.environ, CONTEXT_WINDOW_TOKENS)
+    return Deps(DynamoChatStore(table), model_for, policy)
 
 
 @durable_execution

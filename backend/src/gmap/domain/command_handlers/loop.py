@@ -13,8 +13,14 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
-from gmap.domain.chat import Chat, NewReply, Summary
-from gmap.domain.context import (
+from gmap.domain.exceptions.agent_exceptions import (
+    ModelRefused,
+    ModelUnavailable,
+    StepFailed,
+    Superseded,
+)
+from gmap.domain.model.chat import Chat, NewReply, Summary
+from gmap.domain.model.context import (
     MESSAGE_OVERHEAD_TOKENS,
     ContextPolicy,
     api_messages,
@@ -23,16 +29,9 @@ from gmap.domain.context import (
     needs_compaction,
     tokens_after_compaction,
 )
-from gmap.domain.run import Failure, ModelReply, Outcome, Run, Usage
-from gmap.ports.agent_ports import (
-    Model,
-    ModelRefused,
-    ModelUnavailable,
-    StepFailed,
-    Steps,
-    Superseded,
-)
-from gmap.ports.chat_ports import ChatStore
+from gmap.domain.model.run import Failure, ModelReply, Outcome, Run, Usage
+from gmap.domain.ports.agent_ports import Model, Steps
+from gmap.domain.ports.chat_ports import ChatStore
 
 KEY_PROBLEMS = (Failure.NO_KEY, Failure.BAD_KEY, Failure.NO_BALANCE)
 NOTHING_TO_SUMMARISE = "nothing_to_summarise"

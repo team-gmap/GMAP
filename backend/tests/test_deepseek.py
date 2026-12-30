@@ -10,8 +10,8 @@ from typing import Any, NamedTuple
 import pytest
 
 from gmap.adapters.deepseek import DeepSeekModel
-from gmap.domain.run import Failure
-from gmap.ports.agent_ports import ModelRefused, ModelUnavailable, Superseded
+from gmap.domain.exceptions.agent_exceptions import ModelRefused, ModelUnavailable, Superseded
+from gmap.domain.model.run import Failure
 
 KEY = "sk-test-key-123"
 MESSAGES = [{"role": "system", "content": "Be brief."}, {"role": "user", "content": "hi"}]

@@ -1,13 +1,15 @@
 from collections.abc import Mapping
 
-from gmap.domain.context import ContextPolicy
+from gmap.domain.model.context import ContextPolicy
 
 
-def policy_from_env(env: Mapping[str, str]) -> ContextPolicy:
+def policy_from_env(env: Mapping[str, str], model_window: int) -> ContextPolicy:
     """The built-in limits, unless the deployment overrides them. The overrides exist so that
-    compaction can be tried on a small chat in a test deployment."""
+    compaction can be tried on a small chat in a test deployment.
+
+    `model_window` is the most the model in use can read: a larger request would be refused."""
     base = ContextPolicy()
-    return ContextPolicy(
+    policy = ContextPolicy(
         compact_at=int(env.get("COMPACT_AT_TOKENS", base.compact_at)),
         keep_recent=int(env.get("KEEP_RECENT_TOKENS", base.keep_recent)),
         hard_limit=int(env.get("HARD_LIMIT_TOKENS", base.hard_limit)),
@@ -18,3 +20,6 @@ def policy_from_env(env: Mapping[str, str]) -> ContextPolicy:
         learn_every=int(env.get("LEARN_EVERY_MESSAGES", base.learn_every)),
         learn_max=int(env.get("LEARN_MAX_TOKENS", base.learn_max)),
     )
+    if policy.hard_limit > model_window:
+        raise ValueError("hard_limit must fit the model's window")
+    return policy

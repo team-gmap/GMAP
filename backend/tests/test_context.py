@@ -1,7 +1,7 @@
 import pytest
 
-from gmap.domain.chat import Chat, Message, Summary
-from gmap.domain.context import (
+from gmap.domain.model.chat import Chat, Message, Summary
+from gmap.domain.model.context import (
     COMPACT_INSTRUCTION,
     MESSAGE_OVERHEAD_TOKENS,
     ContextPolicy,
@@ -13,7 +13,7 @@ from gmap.domain.context import (
     needs_compaction,
     tokens_after_compaction,
 )
-from gmap.domain.memory import Memory
+from gmap.domain.model.memory import Memory
 
 TODAY = "2026-12-18"
 
@@ -76,7 +76,6 @@ def test_default_policy_compacts_at_600k_of_a_1m_window():
     [
         {"keep_recent": 600_000},  # tail as big as the trigger: compaction would not shrink it
         {"compact_at": 950_000},  # trigger past the hard limit
-        {"hard_limit": 1_000_001},  # past the model's window
         {"compact_at": 0, "keep_recent": 0},
     ],
 )

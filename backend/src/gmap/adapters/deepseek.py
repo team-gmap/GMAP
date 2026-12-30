@@ -6,10 +6,11 @@ import openai
 from openai import OpenAI
 from openai.types.chat import ChatCompletionChunk, ChatCompletionMessageParam
 
-from gmap.domain.run import Failure, ModelReply, Usage
-from gmap.ports.agent_ports import ModelRefused, ModelUnavailable, Superseded
+from gmap.domain.exceptions.agent_exceptions import ModelRefused, ModelUnavailable, Superseded
+from gmap.domain.model.run import Failure, ModelReply, Usage
 
 BASE_URL = "https://api.deepseek.com"
+CONTEXT_WINDOW_TOKENS = 1_000_000  # the most DeepSeek can read in one request
 # The longest silence on the line. It does not limit the whole answer: DeepSeek sends keep-alive
 # comments while a request waits its turn, and every piece of the answer starts the wait again.
 SILENCE_SECONDS = 120

@@ -28,10 +28,14 @@ POST /v1/runs {"prompt", "chat_id"?, "interrupt"?}
 
 | Path | Contents |
 |---|---|
-| `src/gmap/` | The code: `domain/` (pure rules), `ports/` (interfaces), `agent/` (the loop), `adapters/` (DynamoDB, KMS, DeepSeek, Lambda), `handlers/` (entry points) |
+| `src/gmap/entrypoints/` | Lambda entry points: `api/` (the 5 functions behind API Gateway), `agent/` (the agent) |
+| `src/gmap/domain/` | The business code: `model/` (data and pure rules), `command_handlers/` (the agent loop, learning), `ports/` (interfaces), `exceptions/` |
+| `src/gmap/adapters/` | What implements the ports: DynamoDB, KMS, DeepSeek, Lambda, durable steps |
 | `tests/` | pytest, including moto-backed DynamoDB and KMS tests |
 | `scripts/` | `build_lambda.sh` (builds the package), `chat.py` (talk to a deployed stack) |
 | `infra/` | Terraform, one file per concern, named `service-purpose.tf`; naming rules in [infra/README.md](infra/README.md) |
+
+The layout follows [AWS's hexagonal architecture example](https://docs.aws.amazon.com/prescriptive-guidance/latest/patterns/structure-a-python-project-in-hexagonal-architecture-using-aws-lambda.html). `domain/` never imports `adapters/` or `entrypoints/`; a figure that belongs to one model or AWS service (such as DeepSeek's context length) lives in its adapter.
 
 Layer rules (what may import what) are in `docs/architecture.md` of the local docs and `.claude/layers.json`; run the check before a pull request.
 
@@ -404,7 +408,7 @@ Every error has the same format ([RFC 9457](https://www.rfc-editor.org/rfc/rfc94
 
 ## Adding an endpoint
 
-1. Write the handler in `src/gmap/handlers/<name>.py`, following `cancel_run.py`: verify the user with `verified_user`, look data up under the owner's partition, answer with `reply`/`problem`.
+1. Write the handler in `src/gmap/entrypoints/api/<name>.py`, following `cancel_run.py`: verify the user with `verified_user`, look data up under the owner's partition, answer with `reply`/`problem`.
 2. In `infra/lambda-api.tf`, add the function to `api_functions` (handler, `policy_name` and the DynamoDB/KMS actions it needs) unless an existing one fits, and add the endpoint to `routes` (function, method, path, invoke-permission path). The role, log group, integration, permission and deployment trigger come from those entries. If the path is new, also add its resource and its id in `path_ids`.
 3. Rebuild the package and `terraform plan`.
 

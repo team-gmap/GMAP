@@ -12,7 +12,7 @@ import re
 from collections.abc import Sequence
 from typing import TypedDict
 
-from gmap.domain.chat import Message
+from gmap.domain.model.chat import Message
 
 MAX_MEMORIES = 100  # notes per owner and workspace
 MAX_MEMORY_CHARS = 300  # one note is a sentence, not a document

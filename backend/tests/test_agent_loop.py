@@ -2,11 +2,11 @@ from datetime import UTC, datetime
 
 import pytest
 
-from gmap.agent.loop import run_agent
-from gmap.domain.context import COMPACT_INSTRUCTION, ContextPolicy
-from gmap.domain.memory import Memory
-from gmap.domain.run import Failure
-from gmap.ports.agent_ports import ModelRefused, ModelUnavailable
+from gmap.domain.command_handlers.loop import run_agent
+from gmap.domain.exceptions.agent_exceptions import ModelRefused, ModelUnavailable
+from gmap.domain.model.context import COMPACT_INSTRUCTION, ContextPolicy
+from gmap.domain.model.memory import Memory
+from gmap.domain.model.run import Failure
 from tests.fakes import FakeChatStore, InlineSteps, ScriptedModel, model_reply
 
 NOW = datetime(2026, 12, 18, 9, 30, tzinfo=UTC)
