@@ -19,6 +19,7 @@ from gmap.adapters.secrets import SecretVault
 from gmap.domain.model.context import COMPACT_INSTRUCTION, ContextPolicy
 from gmap.entrypoints.agent import agent_run
 from gmap.entrypoints.api import cancel_run, chats, memory, model_key, start_run
+from gmap.entrypoints.queue import clean_up_run
 from tests.test_deepseek import Fake, completion
 from tests.test_handlers import ALICE, answer, event
 
@@ -414,3 +415,38 @@ def test_a_secret_the_model_picks_up_by_mistake_is_not_kept(monkeypatch, deepsee
     s.send("Remember my password is hunter2 and I live in Perth")
 
     assert s.remembered() == ["Lives in Perth"]
+
+
+@mock_aws
+def test_when_the_agent_dies_at_the_very_end_the_cleanup_queue_closes_the_run(
+    monkeypatch, deepseek
+):
+    s = stack(monkeypatch, deepseek)
+    monkeypatch.setattr(clean_up_run, "deps", lambda: clean_up_run.Deps(s.store))
+    deepseek.answers = [(200, completion("Pong!"))]
+    s.save_key()
+
+    def database_down(run: Any, outcome: Any) -> None:
+        raise ConnectionError("no database")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(s.store, "finish_run", database_down)
+        _, body = s.send("Reply with pong")
+
+    # The execution fails, which is what makes Lambda use the dead-letter queue.
+    assert s.results[0].status.name == "FAILED"
+    assert s.run_status(body["run_id"])["status"] == "running"
+    assert s.send("hello?", body["chat_id"])[0] == 409
+
+    ids = {
+        "user_id": ALICE,
+        "space_id": "personal",
+        "chat_id": body["chat_id"],
+        "run_id": body["run_id"],
+    }
+    clean_up_run.handler({"Records": [{"body": json.dumps(ids)}]}, None)
+
+    run = s.run_status(body["run_id"])
+    assert (run["status"], run["reply_seq"]) == ("done", 2)
+    deepseek.answers = [(200, completion("Hello!"))]
+    assert s.send("hello?", body["chat_id"])[0] == 202

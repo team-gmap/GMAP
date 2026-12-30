@@ -30,6 +30,10 @@ class ChatStore(Protocol):
         call returns the message already saved. Raises Superseded if the run lost the chat."""
         ...
 
+    def find_reply(self, run: Run) -> int | None:
+        """The seq of the answer this run saved, or None if it saved none."""
+        ...
+
     def load_memories(self, run: Run) -> list[Memory]:
         """The notes about this run's owner in this workspace: at most MAX_MEMORIES of them."""
         ...

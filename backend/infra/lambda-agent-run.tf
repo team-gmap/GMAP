@@ -65,6 +65,22 @@ resource "aws_iam_role_policy" "agent_run" {
   policy = data.aws_iam_policy_document.agent_run.json
 }
 
+# 执行失败时，Lambda 用 agent 自己的角色把消息放进死信队列。
+# When an execution fails, Lambda uses the agent's own role to put the message on the dead-letter queue.
+data "aws_iam_policy_document" "agent_run_dlq" {
+  statement {
+    sid       = "SendFailedRuns"
+    actions   = ["sqs:SendMessage"]
+    resources = [aws_sqs_queue.agent_run_dlq.arn]
+  }
+}
+
+resource "aws_iam_role_policy" "agent_run_dlq" {
+  name   = "send-failed-runs"
+  role   = aws_iam_role.agent_run.id
+  policy = data.aws_iam_policy_document.agent_run_dlq.json
+}
+
 # ---------- 函数 / Function ----------
 
 resource "aws_lambda_function" "agent_run" {
@@ -90,6 +106,12 @@ resource "aws_lambda_function" "agent_run" {
     retention_period  = 7    # 执行记录保留天数 / days of execution history
   }
 
+  # Durable 执行失败后 Lambda 不会重试，只会把调用参数放到这里（sqs-failed-runs.tf）。
+  # Lambda does not retry a failed durable execution; it only puts the event here (sqs-failed-runs.tf).
+  dead_letter_config {
+    target_arn = aws_sqs_queue.agent_run_dlq.arn
+  }
+
   environment {
     variables = {
       TABLE_NAME         = aws_dynamodb_table.main.name
@@ -103,6 +125,7 @@ resource "aws_lambda_function" "agent_run" {
   depends_on = [
     aws_cloudwatch_log_group.agent_run,
     aws_iam_role_policy_attachment.agent_run_durable,
+    aws_iam_role_policy.agent_run_dlq, # 配死信队列时 AWS 会检查这个权限 / AWS checks this permission when the queue is set
   ]
 }
 

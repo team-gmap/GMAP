@@ -22,8 +22,9 @@
 |---|---|---|---|
 | `entrypoints/api/` | API Gateway 后面的 Lambda：验证用户、检查参数、调用、返回 | 业务规则、DynamoDB 语句 | `cancel_run.py` |
 | `entrypoints/agent/` | agent 的 Durable Lambda 和它的设置 | agent 循环本身 | `agent_run.py` |
+| `entrypoints/queue/` | 由 SQS 队列触发的 Lambda：读出消息、调用，出错就抛出去让 SQS 重试 | 业务规则、DynamoDB 语句 | `clean_up_run.py` |
 | `domain/model/` | 数据的样子（`TypedDict`）和纯规则：不联网、不读写数据库 | 某个厂商特有的东西 | `context.py`、`run.py` |
-| `domain/command_handlers/` | 安排流程：先做什么、后做什么、出错怎么办 | 具体怎么连外部服务 | `loop.py`、`learn.py` |
+| `domain/command_handlers/` | 安排流程：先做什么、后做什么、出错怎么办 | 具体怎么连外部服务 | `loop.py`、`learn.py`、`clean_up.py` |
 | `domain/ports/` | 接口（`Protocol`）：业务代码需要外面做什么 | 实现 | `agent_ports.py`、`chat_ports.py` |
 | `domain/exceptions/` | 业务代码认识的错误 | 外部库的异常 | `agent_exceptions.py` |
 | `adapters/` | port 的实现，一个文件连一个外部服务 | 业务决定 | `deepseek.py`、`dynamo_chats.py` |
@@ -157,7 +158,7 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
 | `domain/model/` | 直接调用，不需要假的东西 | `test_context.py` |
 | `domain/command_handlers/` | 用 `tests/fakes.py` 里的假 port | `test_agent_loop.py` |
 | `adapters/` | moto、boto3 的 `Stubber`，或本机的假服务器 | `test_dynamo_contract.py`、`test_lambda_runs.py`、`test_deepseek.py` |
-| `entrypoints/` | 换掉 `deps`，传进假的 event | `test_handlers.py` |
+| `entrypoints/` | 换掉 `deps`，传进假的 event | `test_handlers.py`、`test_clean_up_run.py` |
 | 组装对不对 | 用真的 adapter 建一遍，不联网 | `test_wiring.py` |
 | 分层规则 | 读每个文件的 import | `test_layers.py` |
 
@@ -177,4 +178,4 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
 | 有 `commands/`、`events/` | 没有 | 现在没有东西可放，需要时再加 |
 | 测试放在每一层里面 | 都在 `backend/tests/` | 整个 `src/gmap/` 会打进 Lambda 的包 |
 | port 用抽象类（`ABC`） | 用 `Protocol` | adapter 不用继承 port，pyright 一样会检查 |
-| 每个命令一个文件 | 按用途分文件 | 现在只有「回答」和「学习」两个流程 |
+| 每个命令一个文件 | 按用途分文件 | 现在只有「回答」「学习」「收尾」三个流程 |

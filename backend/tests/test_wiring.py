@@ -5,7 +5,9 @@ import pytest
 
 from gmap.entrypoints.agent import agent_run
 from gmap.entrypoints.api import cancel_run, chats, memory, model_key, start_run
+from gmap.entrypoints.queue import clean_up_run
 
+MODULES = (agent_run, cancel_run, chats, clean_up_run, memory, model_key, start_run)
 ENVIRONMENT = {
     "AWS_DEFAULT_REGION": "ap-southeast-2",
     "AWS_ACCESS_KEY_ID": "test",
@@ -21,10 +23,10 @@ ENVIRONMENT = {
 def aws_settings(monkeypatch):
     for name, value in ENVIRONMENT.items():
         monkeypatch.setenv(name, value)
-    for module in (agent_run, cancel_run, chats, memory, model_key, start_run):
+    for module in MODULES:
         module.deps.cache_clear()
     yield
-    for module in (agent_run, cancel_run, chats, memory, model_key, start_run):
+    for module in MODULES:
         module.deps.cache_clear()
 
 
@@ -34,6 +36,7 @@ def test_every_function_builds_from_the_settings_terraform_gives_it(aws_settings
     assert chats.deps().chats is not None
     assert memory.deps().chats is not None
     assert cancel_run.deps().chats is not None
+    assert clean_up_run.deps().chats is not None
     assert model_key.deps().vault is not None
     assert start_run.deps().has_key is not None
     assert start_run.deps().launch is not None

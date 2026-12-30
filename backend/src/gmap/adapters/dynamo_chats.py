@@ -354,6 +354,15 @@ class DynamoChatStore:
             raise Superseded from None
         return message
 
+    def find_reply(self, run: Run) -> int | None:
+        owner = owner_key(run["user_id"], run["space_id"])
+        seq = run["user_seq"] + 1  # where commit_reply puts the answer
+        item = self._get(owner, message_sk(run["chat_id"], seq))
+        # Another run can own this seq: one that took the chat over before this one answered.
+        if not item or item["run_id"] != run["run_id"]:
+            return None
+        return seq
+
     def finish_run(self, run: Run, outcome: Outcome) -> None:
         owner = owner_key(run["user_id"], run["space_id"])
         now = self._clock()

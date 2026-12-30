@@ -4,7 +4,7 @@ English | [中文](README-zh.md)
 
 A user chats with the agent. Each message opens a **run**; the agent works in the background and writes its answer into the chat. The overall design is in the [architecture document](../architecture/personal-agent-architecture-zh.md) (in Chinese).
 
-> **Status**: deployed to a test environment on AWS and tested there with real DeepSeek calls: chats, follow-up questions, interrupt and cancel. There are 335 offline tests, with DynamoDB and KMS simulated by moto. Not tested live yet: auto compaction and very long answers. There are no outside users, and the code here can be newer than what is deployed. This phase is the agent run: chats, history, auto compaction, user memory, interrupt. Tool calling is phase 2.
+> **Status**: deployed to a test environment on AWS and tested there with real DeepSeek calls: chats, follow-up questions, interrupt and cancel. There are 349 offline tests, with DynamoDB and KMS simulated by moto. Not tested live yet: auto compaction and very long answers. There are no outside users, and the code here can be newer than what is deployed. This phase is the agent run: chats, history, auto compaction, user memory, interrupt. Tool calling is phase 2.
 
 ## What the agent does
 
@@ -24,6 +24,10 @@ POST /v1/runs {"prompt", "chat_id"?, "interrupt"?}
   → agent           Durable Functions, one execution per run (named by run_id):
                     prepare → compact (if needed) → model call → finish → learn-plan → learn
                     (the chat is free again after `finish`; learning runs after that)
+
+The agent could not close its run (the execution failed, timed out or was stopped)
+  → dead-letter queue  Lambda puts the event the agent was started with on SQS
+  → clean-up-run       marks the run done if its answer was saved, failed if not; releases the chat
 ```
 
 | Path | Contents |
@@ -63,7 +67,7 @@ Anything in this section is changed by both owners together, and updated here.
 {"user_id": "<Cognito sub>", "space_id": "personal", "chat_id": "c-<uuid>", "run_id": "r-<uuid>"}
 ```
 
-All four come from server code and can be trusted. The prompt is not in the payload; the agent reads the chat from the table.
+All four come from server code and can be trusted. When the agent cannot close its run, clean-up-run receives this same payload from the dead-letter queue, so a change to these fields changes that function too. The prompt is not in the payload; the agent reads the chat from the table.
 
 **How information is passed**: the content lives in DynamoDB, and the payload carries only IDs. The agent does not watch the database; the start Lambda wakes it up once the record is saved.
 
@@ -243,10 +247,12 @@ API keys and service tokens are never stored here. When Claude is added, its thi
 
 What the other providers require for their own thinking content has not been checked yet.
 
-**3. Who cleans up when the agent times out or is killed**: for errors the agent can catch, it marks the run `failed` and releases the chat itself. When it has no chance to, a dead-letter queue (SQS) triggers a small new Lambda that does the same. **Agreed, but not written yet.**
+**3. Who cleans up when the agent times out or is killed**: for errors the agent can catch, it marks the run `failed` and releases the chat itself. When it has no chance to, a dead-letter queue (SQS) triggers `clean-up-run`, a small Lambda that does the same. **Written, not deployed yet.**
 
 - [AWS recommends](https://docs.aws.amazon.com/lambda/latest/dg/durable-best-practices.html) always attaching a dead-letter queue when invoking durable functions asynchronously. When an execution fails, times out or is stopped, the original payload is sent there, which holds exactly the ids the cleanup needs.
 - Lambda [does not retry](https://docs.aws.amazon.com/lambda/latest/dg/durable-execution-sdk-retries.html) a failed durable execution. Retries have to be configured on the steps.
+- The queue delivers only the ids; it does not say which step failed. `clean-up-run` looks in the table instead: if the message right after `user_seq` was written by this run, the answer was saved.
+- It is triggered only once the execution has ended. An agent that hangs can take up to the 1 hour limit, so the lock still expires after 30 minutes.
 - The cleanup Lambda can itself keep failing. After 5 tries the message moves to a second dead-letter queue and is not retried again ([AWS suggests at least 5](https://docs.aws.amazon.com/lambda/latest/operatorguide/sqs-retries.html)).
 
 **4. Learning the user's habits**: stays as it is, with no switch to turn it off.
@@ -259,10 +265,9 @@ References: [sending messages while Claude works](https://code.claude.com/docs/e
 
 Suggested order:
 
-1. The dead-letter queue and the cleanup Lambda (the section above).
-2. Tool calls, which make it a real loop, including the three things an interrupt then has to handle. Today a run calls the model once to answer.
-3. WebSocket: push output to the client while it is generated.
-4. Approvals.
+1. Tool calls, which make it a real loop, including the three things an interrupt then has to handle. Today a run calls the model once to answer.
+2. WebSocket: push output to the client while it is generated.
+3. Approvals.
 
 Quota checks (runs per user per day, concurrent runs) are not planned for now and will be considered when they are needed. Until then the API rate limit and admin-only account creation stand in for them.
 
@@ -404,6 +409,7 @@ Every error has the same format ([RFC 9457](https://www.rfc-editor.org/rfc/rfc94
 
 - **Logs**: `aws logs tail /aws/lambda/gmap-dev-start-run --since 10m`; the agent's are in `/aws/lambda/gmap-dev-agent-run`.
 - **Each step of an agent execution**: Lambda console → `gmap-dev-agent-run` → Durable executions.
+- **Runs the agent could not close**: the log of `/aws/lambda/gmap-dev-clean-up-run`. If the queue `gmap-dev-clean-up-run-dlq` holds messages, the cleanup failed 5 times. Fix the cause, then send them back with "Start DLQ redrive" in the SQS console.
 
 ## Adding an endpoint
 

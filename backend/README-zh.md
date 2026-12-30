@@ -4,7 +4,7 @@
 
 用户和 agent 聊天。每发一条消息就开一个 **run**，agent 在后台工作，把回答写进对话。整体设计见[架构设计](../architecture/personal-agent-architecture-zh.md)。
 
-> **现状**：已部署到 AWS 的测试环境，并用真实的 DeepSeek 测过对话、追问、打断和取消。另有 335 个离线测试，DynamoDB 和 KMS 用 moto 模拟。还没在线上测过：自动压缩和很长的回答。还没有给外部用户用，这里的代码可能比已部署的版本新。这一阶段做的是 agent 运行：对话、历史、自动压缩、用户记忆、打断。工具调用放在第二阶段。
+> **现状**：已部署到 AWS 的测试环境，并用真实的 DeepSeek 测过对话、追问、打断和取消。另有 349 个离线测试，DynamoDB 和 KMS 用 moto 模拟。还没在线上测过：自动压缩和很长的回答。还没有给外部用户用，这里的代码可能比已部署的版本新。这一阶段做的是 agent 运行：对话、历史、自动压缩、用户记忆、打断。工具调用放在第二阶段。
 
 ## agent 能做什么
 
@@ -23,6 +23,10 @@ POST /v1/runs {"prompt", "chat_id"?, "interrupt"?}
   → agent           Durable Functions，每个 run 一次执行（用 run_id 命名）：
                     prepare → compact（需要时）→ 调模型 → finish → learn-plan → learn
                     （`finish` 之后对话就空闲了，学习在那之后进行）
+
+agent 没能自己收尾（执行失败、超时或被停止）
+  → 死信队列         Lambda 把启动 agent 时的参数放进 SQS
+  → clean-up-run    回答已存就标 done，没存就标 failed，再放开对话
 ```
 
 | 目录 / 文件 | 内容 |
@@ -62,7 +66,7 @@ POST /v1/runs {"prompt", "chat_id"?, "interrupt"?}
 {"user_id": "<Cognito sub>", "space_id": "personal", "chat_id": "c-<uuid>", "run_id": "r-<uuid>"}
 ```
 
-四个值都来自服务端，可以信任。prompt 不在参数里，agent 自己从表里读对话。
+四个值都来自服务端，可以信任。agent 没能自己收尾时，clean-up-run 从死信队列里收到的也是这份参数，所以改字段时它也要一起改。prompt 不在参数里，agent 自己从表里读对话。
 
 **信息怎么传**：内容都放在 DynamoDB，调用参数只带 ID。agent 不用盯着数据库，是启动 Lambda 存好之后叫醒它的。
 
@@ -242,10 +246,12 @@ API key 和各服务的 token 绝不存进来。以后接 Claude 时，思考块
 
 其他厂商对自己的思考内容有什么要求，还没查。
 
-**3. agent 超时或被强制结束，谁来收尾**：agent 能捕获的错误，自己标 `failed`、放开对话。它来不及收尾时，用死信队列（SQS）触发一个新的小 Lambda 来做。**要做，代码还没写。**
+**3. agent 超时或被强制结束，谁来收尾**：agent 能捕获的错误，自己标 `failed`、放开对话。它来不及收尾时，用死信队列（SQS）触发 `clean-up-run` 这个小 Lambda 来做。**代码已写好，还没部署。**
 
 - [AWS 建议](https://docs.aws.amazon.com/lambda/latest/dg/durable-best-practices.html)异步调用 Durable 函数时一定要配死信队列。执行失败、超时或被停止时，会把原始的调用参数送进去，正好是收尾要用的那几个 ID。
 - Durable 执行失败后，Lambda [不会自动重试](https://docs.aws.amazon.com/lambda/latest/dg/durable-execution-sdk-retries.html)，要重试得在 step 里配。
+- 队列只送来几个 ID，不知道失败在哪一步。`clean-up-run` 自己去表里查：`user_seq` 的下一条消息是不是这个 run 写的，是就说明回答已经存好。
+- 执行真正结束后才会触发。agent 卡住不动时，最长要等到 1 小时的上限，所以 30 分钟的锁过期仍然保留。
 - 收尾的 Lambda 自己也可能一直失败。试 5 次还不行，消息就转到第二个死信队列，不再重试（[AWS 建议至少 5 次](https://docs.aws.amazon.com/lambda/latest/operatorguide/sqs-retries.html)）。
 
 **4. 学习用户习惯**：保持现在这样，不加开关。
@@ -258,10 +264,9 @@ API key 和各服务的 token 绝不存进来。以后接 Claude 时，思考块
 
 建议的顺序：
 
-1. 死信队列和收尾的 Lambda（上一节）。
-2. 工具调用，也就是真正的循环，包括打断时要多处理的三件事。现在一个 run 只调一次模型来回答。
-3. WebSocket：边生成边推送给客户端。
-4. 审批。
+1. 工具调用，也就是真正的循环，包括打断时要多处理的三件事。现在一个 run 只调一次模型来回答。
+2. WebSocket：边生成边推送给客户端。
+3. 审批。
 
 额度检查（每个用户每天几次、同时几个）现在不做，以后有需要再考虑。现在靠 API 限流，以及只有管理员能建账号。
 
@@ -403,6 +408,7 @@ curl -X POST "$runs_url" -H "Authorization: $id_token" -H "Content-Type: applica
 
 - **看日志**：`aws logs tail /aws/lambda/gmap-dev-start-run --since 10m`，agent 的是 `/aws/lambda/gmap-dev-agent-run`。
 - **看 agent 每一步的执行**：Lambda 控制台 → `gmap-dev-agent-run` → Durable executions。
+- **agent 没能自己收尾的 run**：看 `/aws/lambda/gmap-dev-clean-up-run` 的日志。队列 `gmap-dev-clean-up-run-dlq` 里有消息，说明收尾失败了 5 次；修好原因后，在 SQS 控制台用“Start DLQ redrive”把消息放回去。
 
 ## 加一个接口
 

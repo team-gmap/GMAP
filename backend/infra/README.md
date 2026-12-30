@@ -12,7 +12,7 @@ Rules marked "official" come from HashiCorp's [Terraform Style Guide](https://de
 |---|---|---|
 | Files that hold resources | `service-purpose.tf`, lowercase, hyphens | `kms-secrets.tf`, `dynamodb-main.tf` |
 | Lambdas behind ordinary endpoints | All in `lambda-api.tf`, one entry each in `api_functions` | `start-run`, `chats` |
-| Lambdas with special settings | A file of their own: `lambda-<function purpose>.tf` | `lambda-agent-run.tf` (durable) |
+| Lambdas with special settings | A file of their own: `lambda-<function purpose>.tf` | `lambda-agent-run.tf` (durable), `lambda-clean-up-run.tf` (triggered by a queue) |
 | Standard files (official) | Fixed names, listed below | |
 
 | Standard file | What goes in it |
@@ -31,6 +31,7 @@ Rules marked "official" come from HashiCorp's [Terraform Style Guide](https://de
 |---|---|---|
 | Resource names in Terraform (official) | A noun, underscores, without repeating the resource type | `aws_lambda_function.agent_run`, not `agent_run_lambda` |
 | Resource names in AWS | `gmap-<environment>-<purpose>`, hyphens; take the prefix from `local.name`, never type it | `gmap-dev-start-run` |
+| Dead-letter queues | `<the function that failed>-dlq`, after the function whose failed messages it holds | `gmap-dev-agent-run-dlq` |
 | Inline policy names | Say what the policy allows, hyphens | `save-model-key`, not `table-and-extras` |
 | Variables, outputs, locals | Underscores | `log_retention_days` |
 | `for_each` keys | Hyphens if the key becomes part of an AWS name, otherwise underscores | `start-run` in `api_functions`, `start_run` in `routes` |
@@ -41,13 +42,13 @@ Exceptions: there is only one DynamoDB table, so it is just `gmap-dev`; names th
 
 One function uses the same words everywhere; only hyphens and underscores differ. The entry file's name decides.
 
-| Where | Endpoint function | Agent |
-|---|---|---|
-| Entry file in `src/gmap/entrypoints/` | `api/start_run.py` | `agent/agent_run.py` |
-| Terraform file | `lambda-api.tf` | `lambda-agent-run.tf` |
-| Terraform address | `aws_lambda_function.api["start-run"]` | `aws_lambda_function.agent_run` |
-| Function and role in AWS | `gmap-dev-start-run` | `gmap-dev-agent-run` |
-| Log group | `/aws/lambda/gmap-dev-start-run` | `/aws/lambda/gmap-dev-agent-run` |
+| Where | Endpoint function | Agent | Function behind a queue |
+|---|---|---|---|
+| Entry file in `src/gmap/entrypoints/` | `api/start_run.py` | `agent/agent_run.py` | `queue/clean_up_run.py` |
+| Terraform file | `lambda-api.tf` | `lambda-agent-run.tf` | `lambda-clean-up-run.tf` |
+| Terraform address | `aws_lambda_function.api["start-run"]` | `aws_lambda_function.agent_run` | `aws_lambda_function.clean_up_run` |
+| Function and role in AWS | `gmap-dev-start-run` | `gmap-dev-agent-run` | `gmap-dev-clean-up-run` |
+| Log group | `/aws/lambda/gmap-dev-start-run` | `/aws/lambda/gmap-dev-agent-run` | `/aws/lambda/gmap-dev-clean-up-run` |
 
 ## Renaming
 

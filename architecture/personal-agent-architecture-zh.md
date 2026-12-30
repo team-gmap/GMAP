@@ -198,6 +198,7 @@ def lambda_handler(event, context: DurableContext):
 
 - REST 接口的 handler；
 - 启动 Lambda（校验、建 run 记录，然后**异步**启动 agent 循环）；
+- 收尾 Lambda（读 agent 的死信队列）；
 - 审批回调 Lambda；
 - 内部工具 Lambda。
 
@@ -241,6 +242,7 @@ def lambda_handler(event, context: DurableContext):
 | 普通请求 | API Gateway REST API + Cognito 授权 | 公开产品需要的 WAF、按用户限流、API key 是 REST API 独有的 |
 | 流式回复、进度 | API Gateway WebSocket API | agent 在后台异步运行，用 boto3 的 `apigatewaymanagementapi` 把内容推给客户端 |
 | 主循环 | Lambda Durable Functions（python3.14） | 见第 3 节；由启动 Lambda 异步调用 |
+| agent 失败后的收尾 | SQS 死信队列 + 小 Lambda | 执行失败、超时或被停止时，标记 run 的结果并放开对话；收尾失败 5 次转到第二个队列 |
 | 定时任务 | EventBridge Scheduler | 支持 cron、固定频率、一次性；带重试和死信队列 |
 | 推送通知 | SNS 移动推送（APNs / FCM） | A2 用的是 SNS 发邮件，这里换成移动推送 |
 | 数据 | DynamoDB（按需计费）+ S3 | |

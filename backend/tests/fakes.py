@@ -121,6 +121,12 @@ class FakeChatStore:
         self.chat["ctx_messages"] += 1
         return message
 
+    def find_reply(self, run: Run) -> int | None:
+        seq = run["user_seq"] + 1
+        if seq not in self.messages or self.messages[seq]["run_id"] != run["run_id"]:
+            return None
+        return seq
+
     def load_memories(self, run: Run) -> list[Memory]:
         return list(self.memories)
 

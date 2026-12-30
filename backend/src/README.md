@@ -22,8 +22,9 @@ A simple endpoint (listing chats, say) may call a port straight from `entrypoint
 |---|---|---|---|
 | `entrypoints/api/` | The Lambdas behind API Gateway: verify the user, check the input, call, reply | Business rules, DynamoDB expressions | `cancel_run.py` |
 | `entrypoints/agent/` | The agent's durable Lambda and its settings | The agent loop itself | `agent_run.py` |
+| `entrypoints/queue/` | Lambdas triggered by an SQS queue: read the message, call, and let an error out so that SQS tries again | Business rules, DynamoDB expressions | `clean_up_run.py` |
 | `domain/model/` | The shape of the data (`TypedDict`) and pure rules: no network, no database | Anything specific to one vendor | `context.py`, `run.py` |
-| `domain/command_handlers/` | The flow: what happens first, what next, what if it fails | How to reach an outside service | `loop.py`, `learn.py` |
+| `domain/command_handlers/` | The flow: what happens first, what next, what if it fails | How to reach an outside service | `loop.py`, `learn.py`, `clean_up.py` |
 | `domain/ports/` | Interfaces (`Protocol`): what the business code needs from outside | Implementations | `agent_ports.py`, `chat_ports.py` |
 | `domain/exceptions/` | The errors the business code knows about | Exceptions of outside libraries | `agent_exceptions.py` |
 | `adapters/` | Implementations of the ports, one file per outside service | Business decisions | `deepseek.py`, `dynamo_chats.py` |
@@ -157,7 +158,7 @@ The other rules are under "Rules for the agent code" in [backend/README.md](../R
 | `domain/model/` | Call it directly, no fakes needed | `test_context.py` |
 | `domain/command_handlers/` | The fake ports in `tests/fakes.py` | `test_agent_loop.py` |
 | `adapters/` | moto, boto3's `Stubber`, or a fake server on localhost | `test_dynamo_contract.py`, `test_lambda_runs.py`, `test_deepseek.py` |
-| `entrypoints/` | Replace `deps`, pass in a made-up event | `test_handlers.py` |
+| `entrypoints/` | Replace `deps`, pass in a made-up event | `test_handlers.py`, `test_clean_up_run.py` |
 | The parts fit together | Build the real adapters, no network | `test_wiring.py` |
 | The layer rules | Read every file's imports | `test_layers.py` |
 
@@ -177,4 +178,4 @@ The other rules are under "Rules for the agent code" in [backend/README.md](../R
 | Has `commands/` and `events/` | Neither | Nothing to put there yet; add them when needed |
 | Tests live inside each layer | All in `backend/tests/` | The whole of `src/gmap/` goes into the Lambda package |
 | Ports are abstract classes (`ABC`) | `Protocol` | An adapter need not inherit from the port, and pyright checks it all the same |
-| One file per command | Files by purpose | There are only two flows so far, answering and learning |
+| One file per command | Files by purpose | There are only three flows so far: answering, learning and cleaning up |
