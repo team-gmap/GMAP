@@ -17,6 +17,11 @@ def test_a_deployment_can_lower_the_limits_to_try_compaction_on_a_small_chat():
     assert policy.reply_max == ContextPolicy().reply_max
 
 
+def test_a_deployment_can_lower_the_limits_on_a_run():
+    policy = policy_from_env({"MAX_ROUNDS": "2", "MAX_RUN_SECONDS": "30"}, WINDOW)
+    assert (policy.max_rounds, policy.max_run_seconds) == (2, 30)
+
+
 def test_limits_that_cannot_work_together_stop_the_function_from_starting():
     with pytest.raises(ValueError):
         policy_from_env({"COMPACT_AT_TOKENS": "100", "KEEP_RECENT_TOKENS": "200"}, WINDOW)

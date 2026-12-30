@@ -2,17 +2,23 @@
 
 from typing import NotRequired, TypedDict
 
+from gmap.domain.model.tool import ToolCall
+
 MAX_MESSAGE_CHARS = 20_000  # one message from the user
 
 
 class Message(TypedDict):
-    seq: int  # 1, 2, 3 ... in the order the chat happened; never reused
-    role: str  # "user" or "assistant"
+    seq: int  # 1, 2, 3 ... in the order the chat happened; a tool result has its reply's seq
+    role: str  # "user", "assistant" or "tool" (the result of one tool call)
     content: str
     tokens: int  # what this message costs in the model's context (see domain/model/context.py)
     created_at: str  # ISO 8601, UTC
     run_id: str  # the run that wrote it
     truncated: NotRequired[bool]  # the model hit its output limit part-way
+    reasoning: NotRequired[str]  # assistant: the model's thinking. For the model, never the user
+    tool_calls: NotRequired[list[ToolCall]]  # assistant: absent when it used no tool
+    call_id: NotRequired[str]  # tool: the call this is the result of
+    is_error: NotRequired[bool]  # tool: the call failed, and `content` says why
 
 
 class Summary(TypedDict):
@@ -38,10 +44,12 @@ class Chat(TypedDict):
 
 
 class NewReply(TypedDict):
-    """What a run hands the store to save as the assistant's message."""
+    """What a run hands the store to save as one assistant message: the answer, or a reply that
+    asks for tools."""
 
-    content: str
+    content: str  # can be empty when it asks for tools
     reasoning: str
+    tool_calls: NotRequired[list[ToolCall]]  # absent when it used no tool
     tokens: int  # what the content costs in later requests
     ctx_tokens: int  # the real size of the request that produced it, plus this content
     truncated: bool

@@ -1,6 +1,8 @@
 from enum import StrEnum
 from typing import NotRequired, TypedDict
 
+from gmap.domain.model.tool import ToolCall
+
 # One run = one durable execution = one answer to one user message.
 RUN_LEASE_SECONDS = 30 * 60  # a run that goes quiet this long loses its hold on the chat
 PERSONAL_SPACE = "personal"  # the one workspace an Individual user has
@@ -59,10 +61,11 @@ class Usage(TypedDict):
 
 
 class ModelReply(TypedDict):
-    text: str
-    reasoning: str  # the model's thinking: kept for later, never sent back without tools
-    finish_reason: str  # "stop", or "length" when it ran into the output limit
+    text: str  # can be empty when it asks for tools
+    reasoning: str  # the model's thinking: goes back to the model with the rest of the reply
+    finish_reason: str  # "stop", "tool_calls", or "length" when it ran into the output limit
     usage: Usage
+    tool_calls: NotRequired[list[ToolCall]]  # absent when it used no tool
 
 
 class Outcome(TypedDict):

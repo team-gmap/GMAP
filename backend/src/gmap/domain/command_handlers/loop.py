@@ -128,7 +128,8 @@ def _compact(
     if not _holds(chat, run):  # an interrupt took the chat: do not spend on a summary
         return {"ok": False, "code": Failure.SUPERSEDED}
     messages = chats.load_messages(run, chat)
-    upto = choose_cut(messages, policy.keep_recent)
+    # Half the limit, so that the next summary is a long way off.
+    upto = choose_cut(messages, policy.keep_recent, policy.max_messages // 2)
     if upto == 0:
         return {"ok": False, "code": NOTHING_TO_SUMMARISE}
     covered = [m for m in messages if m["seq"] <= upto]
