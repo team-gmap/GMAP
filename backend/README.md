@@ -4,7 +4,7 @@ English | [中文](README-zh.md)
 
 A user chats with the agent. Each message opens a **run**; the agent works in the background and writes its answer into the chat. The overall design is in the [architecture document](../architecture/personal-agent-architecture-zh.md) (in Chinese).
 
-> **Status**: deployed to a test environment on AWS and tested there with real DeepSeek calls: chats, follow-up questions, interrupt and cancel. There are 349 offline tests, with DynamoDB and KMS simulated by moto. Not tested live yet: auto compaction and very long answers. There are no outside users, and the code here can be newer than what is deployed. This phase is the agent run: chats, history, auto compaction, user memory, interrupt. Tool calling is phase 2.
+> **Status**: deployed to a test environment on AWS and tested there with real DeepSeek calls: chats, follow-up questions, interrupt and cancel. There are 411 offline tests, with DynamoDB and KMS simulated by moto. Not tested live yet: auto compaction and very long answers. There are no outside users, and the code here can be newer than what is deployed. This phase is the agent run: chats, history, auto compaction, user memory, interrupt. The tool loop is written but **not switched on yet**: the database side has to be able to save tool calls and results first. See "[How the tool loop runs](#how-the-tool-loop-runs-written-not-switched-on-yet)".
 
 ## What the agent does
 
@@ -22,7 +22,8 @@ POST /v1/runs {"prompt", "chat_id"?, "interrupt"?}
                     record in one transaction (takes the chat's lock), invokes the agent
                     asynchronously, answers 202 + run_id + chat_id
   → agent           Durable Functions, one execution per run (named by run_id):
-                    prepare → compact (if needed) → model call → finish → learn-plan → learn
+                    prepare → compact (if needed) → model-0 → finish → learn-plan → learn
+                    (with tools: model-0 → tool-0-0, tool-0-1 … → model-1 → … → finish)
                     (the chat is free again after `finish`; learning runs after that)
 
 The agent could not close its run (the execution failed, timed out or was stopped)
@@ -89,7 +90,7 @@ agent          reads the run record and the chat by ID → calls the model → w
 | `CHAT#<chat>` | A chat | `active_run_id`, `lease_until` (the lock), `next_seq`, `summary_upto`, `ctx_tokens`, `learned_upto` |
 | `MSG#<chat>#<10-digit seq>` | One message | role, content, tokens |
 | `SUM#<chat>#<upto>` | A summary of messages up to `upto` | text |
-| `RSN#<chat>#<seq>` | The model's reasoning for a reply, kept for phase 2 | text |
+| `RSN#<chat>#<seq>` | The model's reasoning for a reply. Goes away once it is saved with the reply | text |
 | `RUN#<run_id>` | A run | `status`, `user_seq`, `reply_seq`, `error`, `interrupted_by` |
 | `MEM#<memory_id>` | A note about the user | `text`, `kind`; id is a hash of the normalised text |
 
@@ -147,6 +148,30 @@ Two things differ from Claude Code because of our own requirements:
 
 References: [How Claude Code works](https://code.claude.com/docs/en/how-claude-code-works), [the tool use loop](https://platform.claude.com/docs/en/agents-and-tools/tool-use/how-tool-use-works), [streaming](https://platform.claude.com/docs/en/build-with-claude/streaming).
 
+### How the tool loop runs (written, not switched on yet)
+
+The code is in `domain/command_handlers/loop.py` and `tools.py`. For now `toolbox` in `agent_run.py` is `None`, so the model sees no tools and chats behave as before. It is switched on once `dynamo_chats.py` can save tool calls and results (the port is `ToolStore`). The first tool is `get_current_time`.
+
+```
+model-0       the model wants two tools → its reply is saved first
+tool-0-0      run the first  → save its result
+tool-0-1      run the second → save its result
+model-1       ask again with the results → it answers; the answer is saved and the run ends
+```
+
+- **Each model call and each tool call is a step of its own**, named `model-<turn>` and `tool-<turn>-<which one>`, counting from 0. When a reply asks for several tools, they run one after the other, in order.
+- **Limits**: 20 turns or 15 minutes. Past either, the model may use no more tools and is asked once more, to answer with what it has and say how far it got. This differs from the Claude Agent SDK, which [has no limit by default](https://code.claude.com/docs/en/agent-sdk/agent-loop) and ends with an error when one is set and reached.
+- **A tool that fails does not fail the run.** When the arguments are wrong or it cannot be done, the reason goes back to the model as the result (`is_error`). When the code crashes there is no result, and the next turn tells the model that none was received.
+- **A result is at most 25,000 tokens.** The rest is cut off, with a note, as [Claude Code does by default for MCP tools](https://code.claude.com/docs/en/mcp).
+- **What a tool returns is never used to learn about the user**, so that hostile text in a web page or an email cannot become a lasting note.
+- **For now, only add tools that are safe to run twice**, because a tool's step is retried automatically. Sending an email and the like need approvals and an "at most once" step first.
+
+**DeepSeek's rules** (tried on 2026-12-31 with `deepseek-flash`, once each):
+
+- Every tool call needs a result. One missing gives a 400.
+- The [documentation](https://api-docs.deepseek.com/guides/thinking_mode) says that a request with tools must send back the thinking of every earlier reply, or it gives a 400. Leaving it out caused no error when we tried, but we follow the documentation; an old reply without thinking is sent with an empty one.
+- The last answer uses `tool_choice: "none"`. That removes the tool descriptions altogether, so the model has to be told separately that it reached the limit. The summary request does not use it and still carries the tools, so that a long chat stays in the cache.
+
 ## Multi-turn conversations and queueing (queueing is not planned for now)
 
 > **Decided on 2026-12-30**: there is no queueing for now. A new message interrupts the run in progress; see "When the user sends a message while a run is in progress" below. The queueing design is kept further down in case it is needed later.
@@ -172,10 +197,10 @@ References: [How Claude Code works](https://code.claude.com/docs/en/how-claude-c
 
 The server already supports this: send the message with `"interrupt": true`. Without it the answer is `409 CHAT_BUSY`, so the client has to send it.
 
-**Once there are tools, an interrupt has three more things to handle** (there are none yet, so nothing is affected today):
+**With tools, an interrupt has three more things to handle** (written, but only in use once tools are switched on):
 
-- **Fill in the missing tool result**: the interrupt may leave a tool call without a result. The Claude API requires each call to be [followed immediately by its result](https://platform.claude.com/docs/en/agents-and-tools/tool-use/handle-tool-calls) and returns an error otherwise. So when the new run builds its request, it adds an "interrupted by the user" result (`is_error`) before the user's new message.
-- **What is done cannot be undone**: an email may already have been sent. Check the lock before running each tool, and do not run it if the chat now belongs to another run. A tool that has already started is left to finish, and its result is recorded.
+- **Fill in the missing tool result**: the interrupt may leave a tool call without a result. Both the Claude API and DeepSeek require each call to [have its result](https://platform.claude.com/docs/en/agents-and-tools/tool-use/handle-tool-calls) and return an error otherwise. So when a request is built, `context.py` adds one (`is_error`): no result was received, the tool may not have run or may have stopped part-way, do not repeat it on your own. It is added to the request only, never saved.
+- **What is done cannot be undone**: the lock is checked before each tool, which is not run if the chat now belongs to another run. A tool that has already started is left to finish, and its result is saved. Saving a result does not check the lock: the one exception to "a run that lost the chat writes nothing".
 - **Let the new run know how far the old one got**: finished tool calls and their results stay in the chat, or the new run may do them again.
 
 ### Possible later: queueing (not planned now)
@@ -230,13 +255,13 @@ Three things to keep in mind:
 
 **1. Who writes which messages**: as it is now. The start Lambda writes the user's messages and the agent writes the replies. `next_seq` and transactions keep the numbering free of conflicts.
 
-**2. The format of stored messages**: only text for now, with the model's reasoning kept separately in `RSN#`. **`provider` and `model` are not stored yet**; this comes up again when a second model provider is added. Once there are tools, store the following:
+**2. The format of stored messages**: only text for now, with the model's reasoning kept separately in `RSN#`. **`provider` and `model` are not stored yet**; this comes up again when a second model provider is added. The next change stores the following (the fields are in `Message` in `domain/model/chat.py`) and drops `RSN#`:
 
 | Message | What is stored |
 |---|---|
 | User message | The text; images and files go to S3, with only a reference here |
-| Model reply | Thinking blocks, text, and which tool to call with which arguments, all exactly as received |
-| Tool result | Which call it answers, the content, and whether it failed; large results go to S3, with only a reference here |
+| Model reply | Thinking, text, and which tools to call with which arguments: **one reply is one** `MSG#` item |
+| Tool result | One item each, under `MSG#<chat>#<seq>#<which one>`, right after the reply that asked for it: which call it answers, the content, and whether it failed. Long ones are cut for now; large ones go to S3 once there are tools that read web pages or files |
 
 API keys and service tokens are never stored here. When Claude is added, its thinking blocks are stored too:
 
@@ -245,7 +270,7 @@ API keys and service tokens are never stored here. When Claude is added, its thi
 - Send them to a different Claude model too; the API drops the ones it cannot read. When switching to another provider, the adapter layer removes thinking blocks and keeps only the text and tool records.
 - Do not show them in the UI or write them to logs.
 
-What the other providers require for their own thinking content has not been checked yet.
+What DeepSeek requires for its thinking content is under "How the tool loop runs" above. Other providers have not been checked yet.
 
 **3. Who cleans up when the agent times out or is killed**: for errors the agent can catch, it marks the run `failed` and releases the chat itself. When it has no chance to, a dead-letter queue (SQS) triggers `clean-up-run`, a small Lambda that does the same. **Deployed, and checked in the test environment by making runs fail on purpose.**
 
@@ -265,7 +290,7 @@ References: [sending messages while Claude works](https://code.claude.com/docs/e
 
 Suggested order:
 
-1. Tool calls, which make it a real loop, including the three things an interrupt then has to handle. Today a run calls the model once to answer.
+1. Switch tool calls on: let `dynamo_chats.py` save tool calls and results, show which tools were used in the history endpoint, then deploy and try it live. The loop itself is written.
 2. WebSocket: push output to the client while it is generated.
 3. Approvals.
 
@@ -281,11 +306,11 @@ Read [section 3](../architecture/personal-agent-architecture-zh.md#3-统一的-a
 - **Keep nothing about a user in module-level variables or `/tmp`.** The next invocation may be another user.
 - **The user's name is in Cognito, not in the table.** Notes about the user are under `MEM#`.
 - **A failed run is written back** as `status = failed` with the reason, so it never stays `running` for ever.
-- **Every network call has a timeout**; a superseded run must check it still holds the chat before each model call.
+- **Every network call has a timeout**; a superseded run must check it still holds the chat before each model call and each tool.
 - **The model's answer is streamed** (`adapters/deepseek.py`): it is put together in a local variable and saved only once it is complete. While a summary or a reply is being written, the lock is checked every 2 seconds, and a run that lost the chat closes the connection. One call may take at most 400 seconds, so that a run that starts to wrap up after 15 minutes can make two more and still end within 30 (the limit of one Lambda invocation and of the hold on the chat). An adapter for another model must do the same.
 - **Notes, web pages, files and API results are untrusted data**, never instructions.
 - **Python must be 3.13 or 3.14.** Durable Functions does not support newer versions. Everything uses 3.14 now.
-- **The current limits** (in `infra/lambda-agent-run.tf`): 1 hour for the whole execution, 30 minutes for each invocation ([the AWS maximum](https://docs.aws.amazon.com/lambda/latest/dg/configuration-timeout.html)), 512 MB of memory, execution history kept for 7 days. Changing `durable_config` recreates the function; see "Deploying" below. A run may take at most 20 turns and 15 minutes (`ContextPolicy`; `MAX_ROUNDS` and `MAX_RUN_SECONDS` in the environment can lower them), in force once the tool loop is written. There is no limit on cost for now.
+- **The current limits** (in `infra/lambda-agent-run.tf`): 1 hour for the whole execution, 30 minutes for each invocation ([the AWS maximum](https://docs.aws.amazon.com/lambda/latest/dg/configuration-timeout.html)), 512 MB of memory, execution history kept for 7 days. Changing `durable_config` recreates the function; see "Deploying" below. A run may take at most 20 turns and 15 minutes (`ContextPolicy`; `MAX_ROUNDS` and `MAX_RUN_SECONDS` in the environment can lower them), in force once tools are switched on. There is no limit on cost for now.
 - **Permissions are not automatic**: when the agent uses a new AWS operation, add it in `infra/lambda-agent-run.tf`.
 
 ## Setup

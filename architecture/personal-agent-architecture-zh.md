@@ -190,7 +190,9 @@ def lambda_handler(event, context: DurableContext):
 
 ### 3.7 必须有的硬上限
 
-每次执行都要有：最大轮次、最大花费（按 token 估算）、最长墙钟时间（`ExecutionTimeout`）。超出后停止，并告诉用户停在哪里。
+每个 run 都要有最大轮次（20 轮）和最长时间（15 分钟）。超出后不再给模型用工具，让它用已有的结果回答，并告诉用户停在哪里。整个执行另有 `ExecutionTimeout`（1 小时）兜底。
+
+暂时不设最大花费（2026-12-31 定）：花的是用户自己的 key，轮次和时间已经能防止一直循环。token 用量照样记录，需要时再加。
 
 ### 3.8 不是所有 Lambda 都用 Durable
 

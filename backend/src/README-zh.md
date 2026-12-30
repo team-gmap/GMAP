@@ -24,7 +24,7 @@
 | `entrypoints/agent/` | agent 的 Durable Lambda 和它的设置 | agent 循环本身 | `agent_run.py` |
 | `entrypoints/queue/` | 由 SQS 队列触发的 Lambda：读出消息、调用，出错就抛出去让 SQS 重试 | 业务规则、DynamoDB 语句 | `clean_up_run.py` |
 | `domain/model/` | 数据的样子（`TypedDict`）和纯规则：不联网、不读写数据库 | 某个厂商特有的东西 | `context.py`、`run.py` |
-| `domain/command_handlers/` | 安排流程：先做什么、后做什么、出错怎么办 | 具体怎么连外部服务 | `loop.py`、`learn.py`、`clean_up.py` |
+| `domain/command_handlers/` | 安排流程：先做什么、后做什么、出错怎么办 | 具体怎么连外部服务 | `loop.py`、`tools.py`、`learn.py`、`clean_up.py` |
 | `domain/ports/` | 接口（`Protocol`）：业务代码需要外面做什么 | 实现 | `agent_ports.py`、`chat_ports.py` |
 | `domain/exceptions/` | 业务代码认识的错误 | 外部库的异常 | `agent_exceptions.py` |
 | `adapters/` | port 的实现，一个文件连一个外部服务 | 业务决定 | `deepseek.py`、`dynamo_chats.py` |
@@ -65,7 +65,7 @@
 ```python
 # domain/ports/agent_ports.py
 class Model(Protocol):
-    def complete(self, messages: list[dict[str, str]], *, max_tokens: int, ...) -> ModelReply:
+    def complete(self, messages: list[dict[str, Any]], *, max_tokens: int, ...) -> ModelReply:
         """Raises ModelUnavailable (retry may help) or ModelRefused (it will not)."""
         ...
 ```
@@ -144,9 +144,21 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
 
 其他规则见 [backend/README-zh.md](../README-zh.md) 的「写 agent 代码的规则」。
 
+### 给 agent 加一个工具
+
+工具现在还没打开，原因和循环怎么跑见 [backend/README-zh.md](../README-zh.md) 的「工具循环怎么跑」。
+
+1. `domain/command_handlers/tools.py`：照 `current_time_tool` 写一个函数，返回 `Tool`。`spec` 是给模型看的名字、说明和参数（JSON Schema）；`run` 收到参数，返回一段文字。
+2. **参数是模型写的，不可信**：每一项都自己检查。用户是谁只从 run 里取，绝不从参数里取。
+3. 做不到就抛 `ToolFailed`，文字是给模型看的：写清楚怎么改，不放内部信息。其他异常会被当成程序崩了。
+4. **重做一次也要安全**：工具的 step 会自动重试。会发邮件、付款、删东西的先不要加，要等审批和「最多执行一次」。
+5. 要联网或读写数据库时，和别的功能一样：接口写在 `domain/ports/`，实现写在 `adapters/`，再传进工具。
+6. `entrypoints/agent/agent_run.py`：放进 `Toolbox`。用到新的 AWS 操作时，在 `infra/lambda-agent-run.tf` 加权限。
+7. 测试：工具本身在 `tests/test_tools.py`，和循环一起跑在 `tests/test_agent_tools_loop.py`。
+
 ### 接一个新的模型
 
-1. `adapters/<厂商>.py`：实现 `Model`，照 `deepseek.py` 写：流式接收、`still_wanted`、总时长上限、错误转换。上下文长度也放在这里。
+1. `adapters/<厂商>.py`：实现 `Model`，照 `deepseek.py` 写：流式接收、`still_wanted`、总时长上限、错误转换，还有把我们的 `reasoning`、`tool_calls`、工具结果换成它的格式。上下文长度也放在这里。
 2. `entrypoints/agent/agent_run.py`：在 `model_for` 里选用哪个模型。
 3. 现在写死了 DeepSeek 的地方要一起改：`model_key.py`（只接受 `deepseek`）、`start_run.py`（检查有没有 key）、`domain/model/run.py`（给用户看的错误文字）、`domain/model/context.py` 的 `estimate_tokens`（按 DeepSeek 的比例估算）、`infra/lambda-agent-run.tf`（`DEEPSEEK_MODEL`）。
 4. 用户怎么选模型、换模型后旧对话怎么转换还没定，先商量再写。
@@ -156,7 +168,7 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
 | 测什么 | 怎么测 | 例子 |
 |---|---|---|
 | `domain/model/` | 直接调用，不需要假的东西 | `test_context.py` |
-| `domain/command_handlers/` | 用 `tests/fakes.py` 里的假 port | `test_agent_loop.py` |
+| `domain/command_handlers/` | 用 `tests/fakes.py` 里的假 port | `test_agent_loop.py`、`test_agent_tools_loop.py`、`test_tools.py` |
 | `adapters/` | moto、boto3 的 `Stubber`，或本机的假服务器 | `test_dynamo_contract.py`、`test_lambda_runs.py`、`test_deepseek.py` |
 | `entrypoints/` | 换掉 `deps`，传进假的 event | `test_handlers.py`、`test_clean_up_run.py` |
 | 组装对不对 | 用真的 adapter 建一遍，不联网 | `test_wiring.py` |

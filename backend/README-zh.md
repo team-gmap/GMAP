@@ -4,7 +4,7 @@
 
 用户和 agent 聊天。每发一条消息就开一个 **run**，agent 在后台工作，把回答写进对话。整体设计见[架构设计](../architecture/personal-agent-architecture-zh.md)。
 
-> **现状**：已部署到 AWS 的测试环境，并用真实的 DeepSeek 测过对话、追问、打断和取消。另有 349 个离线测试，DynamoDB 和 KMS 用 moto 模拟。还没在线上测过：自动压缩和很长的回答。还没有给外部用户用，这里的代码可能比已部署的版本新。这一阶段做的是 agent 运行：对话、历史、自动压缩、用户记忆、打断。工具调用放在第二阶段。
+> **现状**：已部署到 AWS 的测试环境，并用真实的 DeepSeek 测过对话、追问、打断和取消。另有 411 个离线测试，DynamoDB 和 KMS 用 moto 模拟。还没在线上测过：自动压缩和很长的回答。还没有给外部用户用，这里的代码可能比已部署的版本新。这一阶段做的是 agent 运行：对话、历史、自动压缩、用户记忆、打断。工具循环的代码已经写好，但**还没打开**，要等数据库那边能存工具调用和结果，见“[工具循环怎么跑](#工具循环怎么跑写好了还没打开)”。
 
 ## agent 能做什么
 
@@ -21,7 +21,8 @@ POST /v1/runs {"prompt", "chat_id"?, "interrupt"?}
   → start-run       检查 prompt 和已保存的模型 key，在一个事务里写入用户消息和 run 记录
                     （同时拿到对话的锁），异步调用 agent，返回 202 + run_id + chat_id
   → agent           Durable Functions，每个 run 一次执行（用 run_id 命名）：
-                    prepare → compact（需要时）→ 调模型 → finish → learn-plan → learn
+                    prepare → compact（需要时）→ model-0 → finish → learn-plan → learn
+                    （用工具时：model-0 → tool-0-0、tool-0-1 … → model-1 → … → finish）
                     （`finish` 之后对话就空闲了，学习在那之后进行）
 
 agent 没能自己收尾（执行失败、超时或被停止）
@@ -88,7 +89,7 @@ agent         用 ID 读 run 记录和对话 → 调模型 → 把回复写进�
 | `CHAT#<chat>` | 一个对话 | `active_run_id`、`lease_until`（锁）、`next_seq`、`summary_upto`、`ctx_tokens`、`learned_upto` |
 | `MSG#<chat>#<10 位 seq>` | 一条消息 | 角色、内容、token 数 |
 | `SUM#<chat>#<upto>` | 到 `upto` 为止的消息摘要 | 文本 |
-| `RSN#<chat>#<seq>` | 一次回复的模型推理内容，留给第二阶段 | 文本 |
+| `RSN#<chat>#<seq>` | 一次回复的模型推理内容。改成和回复存在一起后就删掉 | 文本 |
 | `RUN#<run_id>` | 一个 run | `status`、`user_seq`、`reply_seq`、`error`、`interrupted_by` |
 | `MEM#<memory_id>` | 一条关于用户的笔记 | `text`、`kind`；id 是规范化文本的哈希 |
 
@@ -146,6 +147,30 @@ Claude Code 也是这个循环，区别是在哪里跑：
 
 参考：[Claude Code 怎么工作](https://code.claude.com/docs/en/how-claude-code-works)、[工具调用循环](https://platform.claude.com/docs/en/agents-and-tools/tool-use/how-tool-use-works)、[流式返回](https://platform.claude.com/docs/en/build-with-claude/streaming)。
 
+### 工具循环怎么跑（写好了，还没打开）
+
+代码在 `domain/command_handlers/loop.py` 和 `tools.py`。现在 `agent_run.py` 里的 `toolbox` 是 `None`，模型看不到任何工具，聊天和以前一样。等 `dynamo_chats.py` 能存工具调用和结果（port 是 `ToolStore`），再把它打开。第一个工具是 `get_current_time`。
+
+```
+model-0       模型要用两个工具 → 先存下这条回复
+tool-0-0      执行第 1 个 → 存结果
+tool-0-1      执行第 2 个 → 存结果
+model-1       带着结果再问一次 → 给出答案，存下来，结束
+```
+
+- **每次调模型、每次执行工具各是一个 step**，名字是 `model-<轮>`、`tool-<轮>-<第几个>`，都从 0 数起。一次要用多个工具时，按顺序一个个执行。
+- **上限**：最多 20 轮或 15 分钟。到了就不准再用工具，再问模型一次，让它用已有的结果回答，并说明做到哪了。这和 Claude Agent SDK 不同：它[默认不设上限](https://code.claude.com/docs/en/agent-sdk/agent-loop)，设了的话到了就报错结束。
+- **工具出错不会让 run 失败**：参数不对、做不到，就把原因作为结果告诉模型（`is_error`）；程序崩了就没有结果，下一轮告诉模型“没有收到结果”。
+- **结果最多 25,000 token**，超出的截掉并注明，和 [Claude Code 对 MCP 工具的默认值](https://code.claude.com/docs/en/mcp)一样。
+- **工具返回的内容不会拿去学习用户的习惯**，免得网页或邮件里的恶意文字变成长期笔记。
+- **现在只能加重做一次也没关系的工具**，因为工具的 step 会自动重试。发邮件这类要先做好审批和“最多执行一次”。
+
+**DeepSeek 的规则**（2026-12-31 用 `deepseek-flash` 实测，每项试了一次）：
+
+- 每个工具调用后面都要有结果，少一个就返回 400。
+- [文档](https://api-docs.deepseek.com/guides/thinking_mode)要求带工具时把之前所有的思考发回去，缺了返回 400。实测缺了没有报错，但我们照文档做，没有思考的旧回复就发空的。
+- 最后一答用 `tool_choice: "none"`。它等于把工具说明整个拿掉，所以要另外告诉模型已经到上限了。写摘要时不用它，照样带着工具，免得长对话的缓存失效。
+
 ## 多轮对话和排队（排队现在不做）
 
 > **2026-12-30 定下来的**：现在不做排队，新消息直接打断正在跑的 run，见下面的“run 没跑完时用户又发消息”。排队的设计留在后面，以后需要再用。
@@ -171,11 +196,11 @@ Claude Code 也是这个循环，区别是在哪里跑：
 
 服务端已经支持：发消息时带 `"interrupt": true`。不带就返回 `409 CHAT_BUSY`，所以客户端要带上它。
 
-**加工具时，打断要多处理三件事**（现在还没有工具，不受影响）：
+**有工具时，打断要多处理三件事**（代码已写，工具打开后才会用到）：
 
-- **补上缺的工具结果**：打断时，对话里可能有一次工具调用还没有结果。Claude API 要求每次调用后面[紧跟着它的结果](https://platform.claude.com/docs/en/agents-and-tools/tool-use/handle-tool-calls)，缺了会报错。所以新 run 拼请求时，要在用户的新消息之前补一条“被用户打断”的结果（`is_error`）。
-- **已经做了的事收不回来**：邮件可能已经发出去了。每次执行工具之前先查锁，对话不归自己了就不再执行；已经开始的就让它做完，并记下结果。
-- **让新 run 知道做到哪了**：已经完成的工具调用和结果要留在对话里，不然新 run 可能再做一遍。
+- **补上缺的工具结果**：打断时，对话里可能有一次工具调用还没有结果。Claude API 和 DeepSeek 都要求每次调用[有它的结果](https://platform.claude.com/docs/en/agents-and-tools/tool-use/handle-tool-calls)，缺了会报错。所以拼请求时，`context.py` 会补一条“没有收到结果，可能没执行，也可能做了一半，不要自己重做”（`is_error`）。只补在请求里，不存。
+- **已经做了的事收不回来**：每次执行工具之前先查锁，对话不归自己了就不再执行；已经开始的就让它做完，并存下结果。存结果不检查锁，这是“丢了锁就不能写”的唯一例外。
+- **让新 run 知道做到哪了**：已经完成的工具调用和结果留在对话里，不然新 run 可能再做一遍。
 
 ### 以后可能做：排队（现在不做）
 
@@ -229,13 +254,13 @@ agent         写完结果，发现还有待处理的消息
 
 **1. 谁写哪些消息**：和现在一样，启动 Lambda 写用户消息，agent 写回复。编号靠 `next_seq` 和事务保证不冲突。
 
-**2. 消息存成什么格式**：现在只存文字，推理内容单独存在 `RSN#`。**先不存 `provider` 和 `model`**，接第二个模型厂商时再考虑。加工具时要存下面这些：
+**2. 消息存成什么格式**：现在只存文字，推理内容单独存在 `RSN#`。**先不存 `provider` 和 `model`**，接第二个模型厂商时再考虑。下一步改成下面这样（字段见 `domain/model/chat.py` 的 `Message`），`RSN#` 不再用：
 
 | 消息 | 存什么 |
 |---|---|
 | 用户的话 | 文字；图片和文件存 S3，这里只放引用 |
-| 模型回复 | 思考块、文字、要用哪个工具和参数，整个原样存 |
-| 工具结果 | 对应哪次调用、结果内容、有没有出错；太大就存 S3，这里只放引用 |
+| 模型回复 | 思考、文字、要用哪些工具和参数，**一次回复存成一条** `MSG#` |
+| 工具结果 | 每个结果一条，键是 `MSG#<chat>#<seq>#<第几个>`，跟在要用它的回复后面：对应哪次调用、内容、有没有出错。太长先截断；以后有读网页、读文件的工具时，再把大的存 S3 |
 
 API key 和各服务的 token 绝不存进来。以后接 Claude 时，思考块（thinking）也要存：
 
@@ -244,7 +269,7 @@ API key 和各服务的 token 绝不存进来。以后接 Claude 时，思考块
 - 换成别的 Claude 模型也照样发，读不了的 API 会自己去掉。换成其他厂商时，由适配层去掉思考块，只留文字和工具记录。
 - 界面上不用显示，也不要写进日志。
 
-其他厂商对自己的思考内容有什么要求，还没查。
+DeepSeek 对思考内容的要求见上面的“工具循环怎么跑”。其他厂商的还没查。
 
 **3. agent 超时或被强制结束，谁来收尾**：agent 能捕获的错误，自己标 `failed`、放开对话。它来不及收尾时，用死信队列（SQS）触发 `clean-up-run` 这个小 Lambda 来做。**已部署，并在测试环境故意弄失败验证过。**
 
@@ -264,7 +289,7 @@ API key 和各服务的 token 绝不存进来。以后接 Claude 时，思考块
 
 建议的顺序：
 
-1. 工具调用，也就是真正的循环，包括打断时要多处理的三件事。现在一个 run 只调一次模型来回答。
+1. 打开工具调用：让 `dynamo_chats.py` 存工具调用和结果，历史接口加上“用了哪些工具”，再部署实测。循环本身已经写好。
 2. WebSocket：边生成边推送给客户端。
 3. 审批。
 
@@ -280,11 +305,11 @@ API key 和各服务的 token 绝不存进来。以后接 Claude 时，思考块
 - **和用户有关的东西不放模块级变量或 `/tmp`**，下一次调用可能是另一个用户。
 - **用户的名字在 Cognito，不在表里**。关于用户的笔记在 `MEM#`。
 - **失败要写回 `status = failed` 和原因**，不能让 run 一直停在 `running`。
-- **每个网络调用都要设超时**；被取代的 run 在每次调模型前，要先确认自己还持有这个对话。
+- **每个网络调用都要设超时**；被取代的 run 在每次调模型、每次执行工具前，要先确认自己还持有这个对话。
 - **模型的回复要流式接收**（`adapters/deepseek.py`）：先拼在局部变量里，收完才写进表。写摘要和写回答时每 2 秒查一次锁，对话不归自己了就断开连接；一次调用最长 400 秒，这样一个 run 到 15 分钟开始收尾后，再调两次也不到 30 分钟（一次 Lambda 运行和对话锁的上限）。接新的模型也要这样写。
 - **笔记、网页、文件、API 返回的内容都是不可信的数据**，不是指令。
 - **Python 只能用 3.13 或 3.14**，Durable Functions 不支持更新的版本。现在统一用 3.14。
-- **现在的上限**（在 `infra/lambda-agent-run.tf`）：整次执行 1 小时，单次运行 30 分钟（[AWS 的上限](https://docs.aws.amazon.com/lambda/latest/dg/configuration-timeout.html)），内存 512 MB，执行记录保留 7 天。改 `durable_config` 会重建函数，见下面的“部署”。一个 run 最多 20 轮、15 分钟（`ContextPolicy`，可用环境变量 `MAX_ROUNDS`、`MAX_RUN_SECONDS` 调小），工具循环写好后生效；先不设花费上限。
+- **现在的上限**（在 `infra/lambda-agent-run.tf`）：整次执行 1 小时，单次运行 30 分钟（[AWS 的上限](https://docs.aws.amazon.com/lambda/latest/dg/configuration-timeout.html)），内存 512 MB，执行记录保留 7 天。改 `durable_config` 会重建函数，见下面的“部署”。一个 run 最多 20 轮、15 分钟（`ContextPolicy`，可用环境变量 `MAX_ROUNDS`、`MAX_RUN_SECONDS` 调小），工具打开后生效；先不设花费上限。
 - **权限要自己加**：agent 用到新的 AWS 操作时，写在 `infra/lambda-agent-run.tf`。
 
 ## 准备环境

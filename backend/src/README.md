@@ -24,7 +24,7 @@ A simple endpoint (listing chats, say) may call a port straight from `entrypoint
 | `entrypoints/agent/` | The agent's durable Lambda and its settings | The agent loop itself | `agent_run.py` |
 | `entrypoints/queue/` | Lambdas triggered by an SQS queue: read the message, call, and let an error out so that SQS tries again | Business rules, DynamoDB expressions | `clean_up_run.py` |
 | `domain/model/` | The shape of the data (`TypedDict`) and pure rules: no network, no database | Anything specific to one vendor | `context.py`, `run.py` |
-| `domain/command_handlers/` | The flow: what happens first, what next, what if it fails | How to reach an outside service | `loop.py`, `learn.py`, `clean_up.py` |
+| `domain/command_handlers/` | The flow: what happens first, what next, what if it fails | How to reach an outside service | `loop.py`, `tools.py`, `learn.py`, `clean_up.py` |
 | `domain/ports/` | Interfaces (`Protocol`): what the business code needs from outside | Implementations | `agent_ports.py`, `chat_ports.py` |
 | `domain/exceptions/` | The errors the business code knows about | Exceptions of outside libraries | `agent_exceptions.py` |
 | `adapters/` | Implementations of the ports, one file per outside service | Business decisions | `deepseek.py`, `dynamo_chats.py` |
@@ -65,7 +65,7 @@ Go by responsibility, not by line count: a long file is no reason to split it, t
 ```python
 # domain/ports/agent_ports.py
 class Model(Protocol):
-    def complete(self, messages: list[dict[str, str]], *, max_tokens: int, ...) -> ModelReply:
+    def complete(self, messages: list[dict[str, Any]], *, max_tokens: int, ...) -> ModelReply:
         """Raises ModelUnavailable (retry may help) or ModelRefused (it will not)."""
         ...
 ```
@@ -144,9 +144,21 @@ See "Adding an endpoint" in [backend/README.md](../README.md). If it needs a new
 
 The other rules are under "Rules for the agent code" in [backend/README.md](../README.md).
 
+### Give the agent a new tool
+
+Tools are not switched on yet. Why, and how the loop runs, is under "How the tool loop runs" in [backend/README.md](../README.md).
+
+1. `domain/command_handlers/tools.py`: write a function that returns a `Tool`, following `current_time_tool`. `spec` is what the model sees: the name, the description and the arguments (JSON Schema). `run` gets the arguments and returns text.
+2. **The model wrote the arguments, so do not trust them**: check each one. Who the user is comes only from the run, never from an argument.
+3. When it cannot be done, raise `ToolFailed`. The model reads the text: say what to change, and put nothing internal in it. Any other exception counts as a crash.
+4. **It has to be safe to run twice**: a tool's step is retried automatically. Do not add one that sends email, pays or deletes yet; that needs approvals and an "at most once" step.
+5. If it needs the network or the database, do as for anything else: the interface in `domain/ports/`, the implementation in `adapters/`, passed in to the tool.
+6. `entrypoints/agent/agent_run.py`: put it in the `Toolbox`. If it uses a new AWS operation, add the permission in `infra/lambda-agent-run.tf`.
+7. Tests: the tool itself in `tests/test_tools.py`, together with the loop in `tests/test_agent_tools_loop.py`.
+
 ### Add another model
 
-1. `adapters/<vendor>.py`: implement `Model`, following `deepseek.py`: streaming, `still_wanted`, a limit on the total time, turning errors into ours. The context length goes here too.
+1. `adapters/<vendor>.py`: implement `Model`, following `deepseek.py`: streaming, `still_wanted`, a limit on the total time, turning errors into ours, and turning our `reasoning`, `tool_calls` and tool results into its format. The context length goes here too.
 2. `entrypoints/agent/agent_run.py`: choose the model in `model_for`.
 3. Change the places that name DeepSeek today: `model_key.py` (accepts only `deepseek`), `start_run.py` (checks that a key is saved), `domain/model/run.py` (error texts shown to the user), `estimate_tokens` in `domain/model/context.py` (uses DeepSeek's ratios), `infra/lambda-agent-run.tf` (`DEEPSEEK_MODEL`).
 4. How a user picks a model, and how an old chat is converted when the model changes, is not decided yet. Agree on it before writing code.
@@ -156,7 +168,7 @@ The other rules are under "Rules for the agent code" in [backend/README.md](../R
 | What | How | Example |
 |---|---|---|
 | `domain/model/` | Call it directly, no fakes needed | `test_context.py` |
-| `domain/command_handlers/` | The fake ports in `tests/fakes.py` | `test_agent_loop.py` |
+| `domain/command_handlers/` | The fake ports in `tests/fakes.py` | `test_agent_loop.py`, `test_agent_tools_loop.py`, `test_tools.py` |
 | `adapters/` | moto, boto3's `Stubber`, or a fake server on localhost | `test_dynamo_contract.py`, `test_lambda_runs.py`, `test_deepseek.py` |
 | `entrypoints/` | Replace `deps`, pass in a made-up event | `test_handlers.py`, `test_clean_up_run.py` |
 | The parts fit together | Build the real adapters, no network | `test_wiring.py` |
