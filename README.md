@@ -4,7 +4,7 @@ English | [中文](README-zh.md)
 
 A personal AI assistant that runs in the cloud. **No computer needs to stay on.** Users bring their own model API key (BYOK), send a request from their phone or computer, and the agent handles everyday tasks in the cloud through MCP and other tools: building spreadsheets, organizing information, or sending a scheduled summary as a push notification.
 
-> **Status: early development.** The backend backbone (sign-in, API, start Lambda, agent Lambda, database) is deployed and works end to end. The agent is still a mock and does not call an LLM yet. See the [backend README](backend/README.md).
+> **Status: early development.** Signing in and chatting with the agent works end to end in a test environment on AWS, using the user's own DeepSeek key. Tool calls, MCP, schedules and other model providers are not built yet, so the everyday tasks above are the goal, not what it does today. See the [backend README](backend/README.md).
 
 ## Why
 

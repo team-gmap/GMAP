@@ -4,7 +4,7 @@
 
 用户和 agent 聊天。每发一条消息就开一个 **run**，agent 在后台工作，把回答写进对话。整体设计见[架构设计](../architecture/personal-agent-architecture-zh.md)。
 
-> **现状**：已写完并在本地测试（288 个测试，其中 DynamoDB 和 KMS 用 moto 模拟）；`terraform validate` 通过，离线 plan 显示 88 个资源。**还没有部署，也没有对真实的 AWS 和 DeepSeek 跑过。** 这一阶段做的是 agent 运行：对话、历史、自动压缩、用户记忆、打断。工具调用放在第二阶段。
+> **现状**：已部署到 AWS 的测试环境，并用真实的 DeepSeek 测过对话、追问、打断和取消。另有 335 个离线测试，DynamoDB 和 KMS 用 moto 模拟。还没在线上测过：自动压缩和很长的回答。还没有给外部用户用，这里的代码可能比已部署的版本新。这一阶段做的是 agent 运行：对话、历史、自动压缩、用户记忆、打断。工具调用放在第二阶段。
 
 ## agent 能做什么
 
