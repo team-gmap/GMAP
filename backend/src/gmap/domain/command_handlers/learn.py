@@ -52,9 +52,15 @@ def learn(
 
 
 def _unread(run: Run, chats: ChatStore, reply_seq: int) -> list:
+    """What the user and the assistant said to each other. Never what a tool returned: a web page
+    or an email could tell the model to "remember" something the user never said."""
     chat = chats.load_chat(run)
     return [
-        m for m in chats.load_messages(run, chat) if chat["learned_upto"] < m["seq"] <= reply_seq
+        m
+        for m in chats.load_messages(run, chat)
+        if chat["learned_upto"] < m["seq"] <= reply_seq
+        and m["role"] in ("user", "assistant")
+        and m["content"].strip()  # a reply that only asks for tools has nothing to read
     ]
 
 

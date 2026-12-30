@@ -1,12 +1,13 @@
 """In-memory stand-ins for the ports. Tests never reach a real model or AWS account."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any
 
 from gmap.domain.exceptions.agent_exceptions import StepFailed, Superseded, Transient
 from gmap.domain.model.chat import Chat, Message, NewReply, Summary
 from gmap.domain.model.memory import Learned, Memory
 from gmap.domain.model.run import Outcome, Run, Usage, WorkspaceKind
+from gmap.domain.model.tool import ToolCall, ToolResult, ToolSpec
 
 CHAT_ID = "c-test"
 USER_ID = "user-1"
@@ -30,8 +31,19 @@ def model_reply(text: str = "ok", finish: str = "stop", **numbers: int) -> dict[
     }
 
 
+def tool_reply(*calls: tuple[str, str], text: str = "", **numbers: int) -> dict[str, Any]:
+    """A reply that asks for tools: (name, arguments) for each. Their ids are call-0, call-1 ..."""
+    reply = model_reply(text, "tool_calls", **numbers)
+    reply["tool_calls"] = [
+        ToolCall(id=f"call-{i}", name=name, arguments=arguments)
+        for i, (name, arguments) in enumerate(calls)
+    ]
+    return reply
+
+
 class FakeChatStore:
-    """Behaves as the real store promises: scoped to one chat, writes are fenced and repeatable."""
+    """Behaves as the real store promises: scoped to one chat, writes are fenced and repeatable.
+    It is a ToolStore too."""
 
     def __init__(self, history: list[tuple[str, str, int]], run_id: str = "r-1") -> None:
         """`history`: (role, content, tokens) per message, the last being the new user message."""
@@ -41,6 +53,7 @@ class FakeChatStore:
             )
             for i, (role, content, tokens) in enumerate(history, start=1)
         }
+        self.results: dict[tuple[int, int], Message] = {}  # (reply seq, call index) -> result
         self.summary: Summary | None = None
         self.saved_summaries: list[tuple[Summary, int, int]] = []
         total = sum(m["tokens"] for m in self.messages.values())
@@ -81,7 +94,33 @@ class FakeChatStore:
         return self.summary
 
     def load_messages(self, run: Run, chat: Chat) -> list[Message]:
-        return [m for seq, m in sorted(self.messages.items()) if seq > self.chat["summary_upto"]]
+        found: list[Message] = []
+        for seq in sorted(self.messages):
+            if seq > self.chat["summary_upto"]:
+                found += [self.messages[seq], *self._results_of(seq)]
+        return found
+
+    def _results_of(self, seq: int) -> list[Message]:
+        return [self.results[key] for key in sorted(self.results) if key[0] == seq]
+
+    def load_round(self, run: Run, seq: int) -> list[Message]:
+        reply = self.messages.get(seq)
+        if reply is None or reply["role"] != "assistant" or reply["run_id"] != run["run_id"]:
+            raise LookupError("no such reply")
+        return [reply, *self._results_of(seq)]
+
+    def save_tool_result(self, run: Run, seq: int, index: int, result: ToolResult) -> None:
+        message = Message(
+            seq=seq,
+            role="tool",
+            content=result["content"],
+            tokens=result["tokens"],
+            created_at="t",
+            run_id=run["run_id"],
+            call_id=result["call_id"],
+            is_error=result["is_error"],
+        )
+        self.results.setdefault((seq, index), message)
 
     def _holds_the_chat(self, run: Run) -> bool:
         return self.chat.get("active_run_id") == run["run_id"]
@@ -115,6 +154,9 @@ class FakeChatStore:
         )
         if reply["truncated"]:
             message["truncated"] = True
+        message["reasoning"] = reply["reasoning"]
+        if "tool_calls" in reply:
+            message["tool_calls"] = reply["tool_calls"]
         self.messages[seq] = message
         self.chat["next_seq"] = seq + 1
         self.chat["ctx_tokens"] = reply["ctx_tokens"]
@@ -122,10 +164,11 @@ class FakeChatStore:
         return message
 
     def find_reply(self, run: Run) -> int | None:
-        seq = run["user_seq"] + 1
-        if seq not in self.messages or self.messages[seq]["run_id"] != run["run_id"]:
-            return None
-        return seq
+        for seq, message in self.messages.items():
+            mine = message["role"] == "assistant" and message["run_id"] == run["run_id"]
+            if mine and "tool_calls" not in message:
+                return seq
+        return None
 
     def load_memories(self, run: Run) -> list[Memory]:
         return list(self.memories)
@@ -145,20 +188,26 @@ class ScriptedModel:
 
     def __init__(self, *script: dict[str, Any] | Exception) -> None:
         self.script = list(script)
-        self.requests: list[list[dict[str, str]]] = []
+        self.requests: list[list[dict[str, Any]]] = []
+        self.tools: list[list[str]] = []  # per request: the names of the tools it came with
+        self.may_use_tools: list[bool] = []
         self.max_tokens: list[int] = []
         self.on_call: Callable[[], None] | None = None  # runs while the answer is being written
         self.can_be_stopped: list[bool] = []  # per request: was `still_wanted` given?
 
     def complete(
         self,
-        messages: list[dict[str, str]],
+        messages: list[dict[str, Any]],
         *,
         max_tokens: int,
+        tools: Sequence[ToolSpec] = (),
+        may_use_tools: bool = True,
         still_wanted: Callable[[], bool] | None = None,
     ) -> Any:
         self.requests.append(messages)
         self.max_tokens.append(max_tokens)
+        self.tools.append([tool["name"] for tool in tools])
+        self.may_use_tools.append(may_use_tools)
         self.can_be_stopped.append(still_wanted is not None)
         if self.on_call:
             self.on_call()

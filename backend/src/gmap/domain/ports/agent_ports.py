@@ -1,18 +1,27 @@
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from typing import Any, Protocol
 
 from gmap.domain.model.run import ModelReply
+from gmap.domain.model.tool import ToolSpec
 
 
 class Model(Protocol):
     def complete(
         self,
-        messages: list[dict[str, str]],
+        messages: list[dict[str, Any]],
         *,
         max_tokens: int,
+        tools: Sequence[ToolSpec] = (),
+        may_use_tools: bool = True,
         still_wanted: Callable[[], bool] | None = None,
     ) -> ModelReply:
-        """Raises ModelUnavailable (retry may help) or ModelRefused (it will not).
+        """`messages` are in our own field names, as api_messages builds them.
+
+        `tools` are the ones the model may ask for. With may_use_tools=False it has to answer in
+        words: the tools are still passed, because some providers want them whenever the messages
+        hold tool calls.
+
+        Raises ModelUnavailable (retry may help) or ModelRefused (it will not).
 
         `still_wanted` is asked every few seconds while the answer comes in. Once it says no,
         the model is hung up on, what it wrote so far is dropped, and Superseded is raised.

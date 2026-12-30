@@ -60,6 +60,16 @@ class Usage(TypedDict):
     reasoning_tokens: int  # the thinking part of it
 
 
+def add_usage(a: Usage, b: Usage) -> Usage:
+    """What two calls to the model used together."""
+    return Usage(
+        prompt_tokens=a["prompt_tokens"] + b["prompt_tokens"],
+        cache_hit_tokens=a["cache_hit_tokens"] + b["cache_hit_tokens"],
+        completion_tokens=a["completion_tokens"] + b["completion_tokens"],
+        reasoning_tokens=a["reasoning_tokens"] + b["reasoning_tokens"],
+    )
+
+
 class ModelReply(TypedDict):
     text: str  # can be empty when it asks for tools
     reasoning: str  # the model's thinking: goes back to the model with the rest of the reply
@@ -75,6 +85,8 @@ class Outcome(TypedDict):
     reply_seq: NotRequired[int]
     usage: NotRequired[Usage]
     stopped_at: NotRequired[str]  # the step a failed run ended in
+    tool_calls: NotRequired[int]  # how many the model asked for; absent when it used no tool
+    hit_limit: NotRequired[bool]  # out of rounds or time, so the model had to wrap up
 
 
 # What a client may show for a run that ended without an answer and without a failure.

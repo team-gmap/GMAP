@@ -18,6 +18,7 @@ from aws_durable_execution_sdk_python import DurableContext, durable_execution
 from gmap.adapters.durable_steps import DurableSteps
 from gmap.domain.command_handlers.learn import learn
 from gmap.domain.command_handlers.loop import run_agent
+from gmap.domain.command_handlers.tools import Toolbox
 from gmap.domain.model.context import ContextPolicy
 from gmap.domain.ports.agent_ports import Model
 from gmap.domain.ports.chat_ports import ChatStore
@@ -34,6 +35,9 @@ class Deps:
     chats: ChatStore
     model_for: Callable[[str], Model]  # the model, set up with that user's own key
     policy: ContextPolicy
+    # None: the model is offered no tools. It stays None until DynamoChatStore can save tool
+    # calls and results (ToolStore); then it is Toolbox((current_time_tool(...),), store).
+    toolbox: Toolbox | None = None
 
 
 @cache
@@ -72,7 +76,7 @@ def handler(event: dict[str, Any], context: DurableContext) -> dict[str, str]:
     run = steps.run("load-run", lambda: d.chats.load_run(user_id, space_id, run_id))
 
     model = d.model_for(run["user_id"])
-    outcome = run_agent(run, d.chats, model, steps, d.policy)
+    outcome = run_agent(run, d.chats, model, steps, d.policy, toolbox=d.toolbox)
     steps.run("finish", lambda: d.chats.finish_run(run, outcome))
     # Only now, with the answer saved and the chat handed back: the user is not kept waiting,
     # and whatever goes wrong while learning leaves the answer as it is.
@@ -89,6 +93,8 @@ def handler(event: dict[str, Any], context: DurableContext) -> dict[str, str]:
                 "error": outcome.get("error"),
                 "compacted": outcome["compacted"],
                 "usage": outcome.get("usage"),
+                "tool_calls": outcome.get("tool_calls", 0),
+                "hit_limit": outcome.get("hit_limit", False),
                 "learned": learned,
             }
         )

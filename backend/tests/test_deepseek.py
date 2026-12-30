@@ -12,6 +12,7 @@ import pytest
 from gmap.adapters.deepseek import DeepSeekModel
 from gmap.domain.exceptions.agent_exceptions import ModelRefused, ModelUnavailable, Superseded
 from gmap.domain.model.run import Failure
+from gmap.domain.model.tool import ToolSpec
 
 KEY = "sk-test-key-123"
 MESSAGES = [{"role": "system", "content": "Be brief."}, {"role": "user", "content": "hi"}]
@@ -56,6 +57,14 @@ def as_chunks(payload: dict[str, Any]) -> list[dict[str, Any]]:
     for field in ("reasoning_content", "content"):
         whole = message.get(field) or ""
         deltas += [{field: whole[i : i + 4]} for i in range(0, len(whole), 4)]
+    for index, call in enumerate(message.get("tool_calls", [])):
+        function = {"name": call["name"], "arguments": ""}
+        start = {"index": index, "id": call["id"], "type": "function", "function": function}
+        deltas.append({"tool_calls": [start]})
+        written = call["arguments"]
+        for i in range(0, len(written), 4):
+            piece = {"index": index, "function": {"arguments": written[i : i + 4]}}
+            deltas.append({"tool_calls": [piece]})
     base = {"id": "cmpl-1", "object": "chat.completion.chunk", "created": 1, "model": "m"}
     chunks: list[dict[str, Any]] = [
         {**base, "choices": [{"index": 0, "delta": delta, "finish_reason": None}], "usage": None}
@@ -150,7 +159,8 @@ def test_it_sends_the_key_the_model_the_messages_and_the_output_limit(deepseek):
     assert sent.body["max_tokens"] == 32_000
     assert sent.body["stream"] is True
     assert sent.body["stream_options"] == {"include_usage": True}  # or no token counts arrive
-    assert "tools" not in sent.body  # no tools in this phase
+    assert "tools" not in sent.body  # none were offered
+    assert "tool_choice" not in sent.body
 
 
 def test_it_returns_the_answer_the_thinking_and_the_token_counts(deepseek):
@@ -354,3 +364,66 @@ def test_an_error_part_way_is_worth_another_try_and_is_not_carried_along(deepsee
         model().complete(MESSAGES, max_tokens=100)
     assert KEY not in str(unavailable.value)
     assert unavailable.value.__context__ is None
+
+
+# --- tools -------------------------------------------------------------------------------
+
+CLOCK = ToolSpec(name="get_time", description="The time.", parameters={"type": "object"})
+
+
+def test_tools_are_offered_in_deepseeks_format(deepseek):
+    deepseek.answers = [(200, completion()), (200, completion())]
+    model().complete(MESSAGES, max_tokens=100, tools=[CLOCK])
+    model().complete(MESSAGES, max_tokens=100, tools=[CLOCK], may_use_tools=False)
+
+    offered = [{"type": "function", "function": dict(CLOCK)}]
+    assert [seen.body["tools"] for seen in deepseek.seen] == [offered, offered]
+    assert "tool_choice" not in deepseek.seen[0].body
+    assert deepseek.seen[1].body["tool_choice"] == "none"
+
+
+def test_calls_that_arrive_in_pieces_are_put_together_in_order(deepseek):
+    calls = [
+        {"id": "call_a", "name": "get_time", "arguments": '{"timezone": "Asia/Tokyo"}'},
+        {"id": "call_b", "name": "get_time", "arguments": '{"timezone": "Australia/Sydney"}'},
+    ]
+    payload = completion("", finish="tool_calls")
+    payload["choices"][0]["message"]["tool_calls"] = calls
+    deepseek.answers = [(200, payload)]
+    reply = model().complete(MESSAGES, max_tokens=100, tools=[CLOCK])
+
+    assert reply.get("tool_calls") == calls
+    assert (reply["text"], reply["finish_reason"]) == ("", "tool_calls")
+    assert reply["reasoning"] == "Greeting."
+
+
+def test_a_reply_without_calls_does_not_mention_them(deepseek):
+    deepseek.answers = [(200, completion())]
+    assert "tool_calls" not in model().complete(MESSAGES, max_tokens=100, tools=[CLOCK])
+
+
+def test_calls_results_and_thinking_go_back_in_deepseeks_words(deepseek):
+    call = {"id": "call_a", "name": "get_time", "arguments": '{"timezone":  "Asia/Tokyo"}'}
+    messages = [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": "an old reply"},
+        {"role": "assistant", "content": "", "reasoning": "look it up", "tool_calls": [call]},
+        {"role": "tool", "call_id": "call_a", "content": "09:30", "is_error": False},
+        {"role": "tool", "call_id": "call_b", "content": "No such zone.", "is_error": True},
+    ]
+    deepseek.answers = [(200, completion())]
+    model().complete(messages, max_tokens=100, tools=[CLOCK])
+
+    function = {"name": "get_time", "arguments": call["arguments"]}  # not a character changed
+    assert deepseek.seen[0].body["messages"] == [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": "an old reply", "reasoning_content": ""},
+        {
+            "role": "assistant",
+            "content": "",
+            "reasoning_content": "look it up",
+            "tool_calls": [{"id": "call_a", "type": "function", "function": function}],
+        },
+        {"role": "tool", "tool_call_id": "call_a", "content": "09:30"},
+        {"role": "tool", "tool_call_id": "call_b", "content": "Error: No such zone."},
+    ]

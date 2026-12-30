@@ -2,26 +2,30 @@
 real retry rules. The chat store and the model are fakes."""
 
 import json
+from datetime import UTC, datetime
 
 import pytest
 from aws_durable_execution_sdk_python_testing.runner import DurableFunctionTestRunner
 
+from gmap.domain.command_handlers.tools import Toolbox, current_time_tool
 from gmap.domain.exceptions.agent_exceptions import ModelRefused, ModelUnavailable
 from gmap.domain.model.context import ContextPolicy
 from gmap.domain.model.run import Failure
 from gmap.entrypoints.agent import agent_run
 from gmap.entrypoints.agent.agent_run import Deps, handler
-from tests.fakes import CHAT_ID, USER_ID, FakeChatStore, ScriptedModel, model_reply
+from tests.fakes import CHAT_ID, USER_ID, FakeChatStore, ScriptedModel, model_reply, tool_reply
 
 SMALL_CHAT = [("user", "hi", 10), ("assistant", "hello", 10), ("user", "what is 2+2?", 10)]
 BIG_CHAT = [("user" if i % 2 == 0 else "assistant", f"message {i + 1}", 100_000) for i in range(7)]
 
 
-def start(monkeypatch, store: FakeChatStore, model: ScriptedModel):
+def start(monkeypatch, store: FakeChatStore, model: ScriptedModel, toolbox: Toolbox | None = None):
     monkeypatch.setattr(
         agent_run,
         "deps",
-        lambda: Deps(chats=store, model_for=lambda user_id: model, policy=ContextPolicy()),
+        lambda: Deps(
+            chats=store, model_for=lambda user_id: model, policy=ContextPolicy(), toolbox=toolbox
+        ),
     )
     event = {
         "user_id": USER_ID,
@@ -47,6 +51,22 @@ def test_a_message_is_answered_and_the_run_is_closed(monkeypatch):
     assert store.messages[4]["content"] == "4"
     assert store.outcome is not None and store.outcome.get("reply_seq") == 4
     assert "active_run_id" not in store.chat  # the chat is free for the next message
+
+
+def test_a_tool_call_and_its_result_are_steps_of_their_own(monkeypatch):
+    store = FakeChatStore(SMALL_CHAT)
+    clock = current_time_tool(lambda: datetime(2026, 12, 31, 0, 30, tzinfo=UTC))
+    asks = tool_reply(("get_current_time", '{"timezone": "Asia/Tokyo"}'))
+    # The second request fails once: the step retries it, and the tool is not run again.
+    model = ScriptedModel(asks, ModelUnavailable(), model_reply("It is 09:30."))
+    result = start(monkeypatch, store, model, Toolbox((clock,), store))
+
+    assert json.loads(result.result or "null")["status"] == "done"
+    names = ["load-run", "prepare", "model-0", "tool-0-0", "model-1", "finish", "learn-plan"]
+    assert step_names(result) == names
+    assert store.messages[5]["content"] == "It is 09:30."
+    checkpoints = json.dumps([getattr(op, "result", None) for op in result.operations])
+    assert "Asia/Tokyo" not in checkpoints and "09:30" not in checkpoints
 
 
 def test_a_chat_over_the_threshold_gets_a_summary_step_first(monkeypatch):

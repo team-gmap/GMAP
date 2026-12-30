@@ -21,6 +21,11 @@ class Superseded(Exception):
     """Another run holds the chat now, so this one must not write to it."""
 
 
+class ToolFailed(Exception):
+    """A tool could not do what was asked. The message is written for the model to read, so it
+    says what to change and holds nothing private."""
+
+
 class StepFailed(Exception):
     """A step ran out of retries. `error_type` is the class name of what it last raised."""
 

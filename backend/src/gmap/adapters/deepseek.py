@@ -1,13 +1,15 @@
 import time
-from collections.abc import Callable, Iterable
-from typing import cast
+from collections.abc import Callable, Iterable, Sequence
+from typing import Any, cast
 
 import openai
 from openai import OpenAI
 from openai.types.chat import ChatCompletionChunk, ChatCompletionMessageParam
+from openai.types.chat.chat_completion_chunk import ChoiceDeltaToolCall
 
 from gmap.domain.exceptions.agent_exceptions import ModelRefused, ModelUnavailable, Superseded
 from gmap.domain.model.run import Failure, ModelReply, Usage
+from gmap.domain.model.tool import ToolCall, ToolSpec
 
 BASE_URL = "https://api.deepseek.com"
 CONTEXT_WINDOW_TOKENS = 1_000_000  # the most DeepSeek can read in one request
@@ -33,15 +35,23 @@ class DeepSeekModel:
 
     def complete(
         self,
-        messages: list[dict[str, str]],
+        messages: list[dict[str, Any]],
         *,
         max_tokens: int,
+        tools: Sequence[ToolSpec] = (),
+        may_use_tools: bool = True,
         still_wanted: Callable[[], bool] | None = None,
     ) -> ModelReply:
         try:
             key = self._load_key()
         except LookupError:
             raise ModelRefused(Failure.NO_KEY) from None
+        body = [_to_deepseek(m, with_tools=bool(tools)) for m in messages]
+        options: dict[str, Any] = {}
+        if tools:
+            options["tools"] = [{"type": "function", "function": dict(tool)} for tool in tools]
+        if tools and not may_use_tools:
+            options["tool_choice"] = "none"
         client = OpenAI(api_key=key, base_url=BASE_URL, timeout=SILENCE_SECONDS, max_retries=0)
         # The errors are raised after the `except` blocks, so that nothing the vendor sent back
         # (it could echo a key) rides along as __cause__ or __context__.
@@ -51,10 +61,11 @@ class DeepSeekModel:
         try:
             stream = client.chat.completions.create(
                 model=self._model,
-                messages=cast("list[ChatCompletionMessageParam]", messages),
+                messages=cast("list[ChatCompletionMessageParam]", body),
                 max_tokens=max_tokens,
                 stream=True,
                 stream_options={"include_usage": True},
+                **options,
             )
             with stream:  # leaving this block, for whatever reason, closes the connection
                 reply = _read(stream, started, still_wanted)
@@ -67,6 +78,29 @@ class DeepSeekModel:
         return reply
 
 
+def _to_deepseek(message: dict[str, Any], *, with_tools: bool) -> dict[str, Any]:
+    """One of our messages in DeepSeek's words."""
+    if message["role"] == "tool":
+        # DeepSeek has no field that says a call failed, so the text has to.
+        content = f"Error: {message['content']}" if message["is_error"] else message["content"]
+        return {"role": "tool", "tool_call_id": message["call_id"], "content": content}
+
+    turn = {"role": message["role"], "content": message["content"]}
+    if message["role"] == "assistant" and (with_tools or "reasoning" in message):
+        # With tools in the request, DeepSeek asks for the thinking of every earlier reply.
+        turn["reasoning_content"] = message.get("reasoning", "")
+    if "tool_calls" in message:
+        turn["tool_calls"] = [
+            {
+                "id": call["id"],
+                "type": "function",
+                "function": {"name": call["name"], "arguments": call["arguments"]},
+            }
+            for call in message["tool_calls"]
+        ]
+    return turn
+
+
 def _read(
     chunks: Iterable[ChatCompletionChunk], started: float, still_wanted: Callable[[], bool] | None
 ) -> ModelReply:
@@ -74,6 +108,7 @@ def _read(
     until the whole answer is here."""
     text_parts: list[str] = []
     reasoning_parts: list[str] = []
+    calls: dict[int, ToolCall] = {}
     finish_reason: str | None = None
     usage: object = None
     last_check = started
@@ -85,7 +120,9 @@ def _read(
             choice = chunk.choices[0]
             if choice.delta.content:
                 text_parts.append(choice.delta.content)
-            # Thinking mode is on by default. Without tools it is never sent back, but it is kept.
+            for piece in choice.delta.tool_calls or []:
+                _add_call_piece(calls, piece)
+            # Thinking mode is on by default.
             reasoning = getattr(choice.delta, "reasoning_content", None)
             if reasoning:
                 reasoning_parts.append(reasoning)
@@ -96,7 +133,7 @@ def _read(
 
         now = time.monotonic()
         if now - started > TOTAL_SECONDS:
-            if not text_parts and not reasoning_parts:
+            if not text_parts and not reasoning_parts and not calls:
                 raise ModelUnavailable("the model kept us waiting too long")
             raise ModelRefused(Failure.REPLY_TOO_LONG)  # a second try would cost the same again
         if still_wanted is not None and now - last_check >= CHECK_SECONDS:
@@ -106,12 +143,27 @@ def _read(
 
     if finish_reason is None or finish_reason in CUT_OFF:
         raise ModelUnavailable("the model stopped before the end of its answer")
-    return ModelReply(
+    reply = ModelReply(
         text="".join(text_parts),
         reasoning="".join(reasoning_parts),
         finish_reason=finish_reason,
         usage=_usage(usage),
     )
+    if calls:
+        reply["tool_calls"] = [calls[index] for index in sorted(calls)]
+    return reply
+
+
+def _add_call_piece(calls: dict[int, ToolCall], piece: ChoiceDeltaToolCall) -> None:
+    """A call comes in pieces too: its id and name first, then its arguments bit by bit. `index`
+    says which call a piece belongs to."""
+    call = calls.setdefault(piece.index, ToolCall(id="", name="", arguments=""))
+    if piece.id:
+        call["id"] = piece.id
+    if piece.function and piece.function.name:
+        call["name"] = piece.function.name
+    if piece.function and piece.function.arguments:
+        call["arguments"] += piece.function.arguments
 
 
 def _for_status(status: int) -> Exception:

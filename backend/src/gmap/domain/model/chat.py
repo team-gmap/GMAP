@@ -43,6 +43,11 @@ class Chat(TypedDict):
     lease_until: NotRequired[int]  # epoch seconds: a run that stops answering loses its place
 
 
+def holds_chat(chat: Chat, run_id: str) -> bool:
+    """False once an interrupt or a cancel has taken the chat from the run."""
+    return chat.get("active_run_id") == run_id
+
+
 class NewReply(TypedDict):
     """What a run hands the store to save as one assistant message: the answer, or a reply that
     asks for tools."""

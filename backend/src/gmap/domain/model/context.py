@@ -29,6 +29,13 @@ MISSING_RESULT = (
     "changes anything, do not run it again on your own: ask the user first."
 )
 
+# The last thing said to a model that may use no more tools. Not saved in the chat.
+WRAP_UP_INSTRUCTION = (
+    "[You cannot use any more tools for this request: it has reached its limit. Answer now with "
+    "what you have found so far. Say what is done, what is not, and where you stopped, so that "
+    "the user can ask you to carry on.]"
+)
+
 SYSTEM_PROMPT = (
     "You are GMAP, a personal assistant. Answer clearly and honestly, and say so when you do "
     "not know something. Reply in the language the user writes in. The only way you can look "
@@ -53,7 +60,7 @@ COMPACT_INSTRUCTION = (
     "task and the next step; anything you promised.\n"
     "Leave out greetings and anything settled that no longer matters. Add nothing that was not "
     "said. Write plain text under short headings, in about 3,000 words at most. Reply with the "
-    "summary only."
+    "summary only, and do not use any tools."
 )
 
 
@@ -70,7 +77,7 @@ class ContextPolicy:
     learn_max: int = 4_000  # most the model may write in such a pass, thinking included
     # Past either of these a run gets no more tools: the model is asked once more, to answer with
     # what it has. They stop a model that would go on calling tools for ever.
-    max_rounds: int = 20  # calls to the model in one run
+    max_rounds: int = 20  # calls to the model in one run, before that last one
     # Checked between calls. At worst one more call starts just before it and the closing answer
     # follows, 400 seconds each: about 28 minutes, inside both the hold on the chat and one
     # Lambda invocation (30 minutes each). Retries can still take it past that.
@@ -103,6 +110,15 @@ def message_tokens(content: str) -> int:
 
 
 SYSTEM_TOKENS = estimate_tokens(SYSTEM_PROMPT) + MESSAGE_OVERHEAD_TOKENS
+
+
+def request_tokens(chat: Chat, messages: Sequence[Message]) -> int:
+    """How big the next request will be. The chat's own figure was exact when the last reply was
+    saved, so the results of the tools that reply asked for are not in it yet."""
+    reply_seqs = [m["seq"] for m in messages if m["role"] == "assistant"]
+    last_reply = max(reply_seqs, default=0)
+    results = [m["tokens"] for m in messages if m["role"] == "tool" and m["seq"] == last_reply]
+    return chat["ctx_tokens"] + sum(results)
 
 
 def needs_compaction(chat: Chat, policy: ContextPolicy) -> bool:
@@ -215,6 +231,20 @@ def api_messages(
     """The request body for a reply. The system message only changes when the date, the notes
     or the summary do, so the provider's prefix cache keeps hitting between turns."""
     return [_system_message(summary, today, memories, memory_tokens), *_turns(messages)]
+
+
+def wrap_up_request(
+    summary: Summary | None,
+    messages: Sequence[Message],
+    today: str,
+    memories: Sequence[Memory] = (),
+    memory_tokens: int = MEMORY_TOKENS,
+) -> list[dict[str, Any]]:
+    """The normal request, then word that this has to be the answer."""
+    return [
+        *api_messages(summary, messages, today, memories, memory_tokens),
+        {"role": "user", "content": WRAP_UP_INSTRUCTION},
+    ]
 
 
 def compaction_request(

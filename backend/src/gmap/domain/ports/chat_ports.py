@@ -3,6 +3,7 @@ from typing import Protocol
 from gmap.domain.model.chat import Chat, Message, MessagePage, NewReply, RunStatus, Summary
 from gmap.domain.model.memory import Learned, Memory
 from gmap.domain.model.run import Outcome, Run
+from gmap.domain.model.tool import ToolResult
 
 
 class ChatStore(Protocol):
@@ -31,7 +32,8 @@ class ChatStore(Protocol):
         ...
 
     def find_reply(self, run: Run) -> int | None:
-        """The seq of the answer this run saved, or None if it saved none."""
+        """The seq of the answer this run saved, or None if it saved none. A reply that asks for
+        tools is not an answer."""
         ...
 
     def load_memories(self, run: Run) -> list[Memory]:
@@ -46,6 +48,21 @@ class ChatStore(Protocol):
     def finish_run(self, run: Run, outcome: Outcome) -> None:
         """Record how the run ended and let go of the chat, if the run still holds it. Safe to
         repeat. A run that was interrupted or cancelled keeps that status."""
+        ...
+
+
+class ToolStore(Protocol):
+    """What a run needs besides ChatStore when the model may use tools. Scoped the same way."""
+
+    def load_round(self, run: Run, seq: int) -> list[Message]:
+        """The reply this run saved as message `seq`, then the results saved for it so far.
+        Raises LookupError if this run saved no such reply."""
+        ...
+
+    def save_tool_result(self, run: Run, seq: int, index: int, result: ToolResult) -> None:
+        """Save what came of call number `index` (from 0) of reply `seq`. Safe to repeat: the
+        first result saved stays. Needs no hold on the chat: a tool that finishes just after an
+        interrupt has done its work, and the next run has to know that."""
         ...
 
 

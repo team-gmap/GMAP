@@ -312,6 +312,7 @@ dependencies = [
     { name = "aws-durable-execution-sdk-python" },
     { name = "boto3" },
     { name = "openai" },
+    { name = "tzdata" },
 ]
 
 [package.dev-dependencies]
@@ -329,6 +330,7 @@ requires-dist = [
     { name = "aws-durable-execution-sdk-python", specifier = ">=3.1,<4" },
     { name = "boto3", specifier = ">=1.45.5" },
     { name = "openai", specifier = ">=3,<4" },
+    { name = "tzdata", specifier = ">=2026.6" },
 ]
 
 [package.metadata.requires-dev]

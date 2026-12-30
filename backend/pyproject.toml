@@ -12,6 +12,7 @@ dependencies = [
     "aws-durable-execution-sdk-python>=3.1,<4",
     "boto3>=1.45.5",
     "openai>=3,<4",
+    "tzdata>=2026.6",
 ]
 
 [dependency-groups]
