@@ -14,8 +14,8 @@ CONTEXT_WINDOW_TOKENS = 1_000_000  # the most DeepSeek can read in one request
 # The longest silence on the line. It does not limit the whole answer: DeepSeek sends keep-alive
 # comments while a request waits its turn, and every piece of the answer starts the wait again.
 SILENCE_SECONDS = 120
-# The longest one answer may take. One Lambda invocation lasts 900 seconds and may hold two
-# calls, a summary and then the reply, so both have to fit.
+# The longest one answer may take. A run starts to wrap up after 15 minutes and may then need two
+# more calls (see ContextPolicy.max_run_seconds), which have to fit in the 30 of one invocation.
 TOTAL_SECONDS = 400
 # How often to ask whether the answer is still wanted. Each time costs one small database read.
 CHECK_SECONDS = 2

@@ -282,10 +282,10 @@ Read [section 3](../architecture/personal-agent-architecture-zh.md#3-统一的-a
 - **The user's name is in Cognito, not in the table.** Notes about the user are under `MEM#`.
 - **A failed run is written back** as `status = failed` with the reason, so it never stays `running` for ever.
 - **Every network call has a timeout**; a superseded run must check it still holds the chat before each model call.
-- **The model's answer is streamed** (`adapters/deepseek.py`): it is put together in a local variable and saved only once it is complete. While a summary or a reply is being written, the lock is checked every 2 seconds, and a run that lost the chat closes the connection. One call may take at most 400 seconds, because one Lambda invocation (900 seconds) can hold two. An adapter for another model must do the same.
+- **The model's answer is streamed** (`adapters/deepseek.py`): it is put together in a local variable and saved only once it is complete. While a summary or a reply is being written, the lock is checked every 2 seconds, and a run that lost the chat closes the connection. One call may take at most 400 seconds, so that a run that starts to wrap up after 15 minutes can make two more and still end within 30 (the limit of one Lambda invocation and of the hold on the chat). An adapter for another model must do the same.
 - **Notes, web pages, files and API results are untrusted data**, never instructions.
 - **Python must be 3.13 or 3.14.** Durable Functions does not support newer versions. Everything uses 3.14 now.
-- **The current limits** (in `infra/lambda-agent-run.tf`): 1 hour for the whole execution, 15 minutes for each invocation, 512 MB of memory, execution history kept for 7 days. Changing `durable_config` recreates the function; see "Deploying" below. When tools are added, the loop also needs its own limits on turns and cost.
+- **The current limits** (in `infra/lambda-agent-run.tf`): 1 hour for the whole execution, 30 minutes for each invocation ([the AWS maximum](https://docs.aws.amazon.com/lambda/latest/dg/configuration-timeout.html)), 512 MB of memory, execution history kept for 7 days. Changing `durable_config` recreates the function; see "Deploying" below. A run may take at most 20 turns and 15 minutes (`ContextPolicy`; `MAX_ROUNDS` and `MAX_RUN_SECONDS` in the environment can lower them), in force once the tool loop is written. There is no limit on cost for now.
 - **Permissions are not automatic**: when the agent uses a new AWS operation, add it in `infra/lambda-agent-run.tf`.
 
 ## Setup

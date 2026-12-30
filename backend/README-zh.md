@@ -281,10 +281,10 @@ API key 和各服务的 token 绝不存进来。以后接 Claude 时，思考块
 - **用户的名字在 Cognito，不在表里**。关于用户的笔记在 `MEM#`。
 - **失败要写回 `status = failed` 和原因**，不能让 run 一直停在 `running`。
 - **每个网络调用都要设超时**；被取代的 run 在每次调模型前，要先确认自己还持有这个对话。
-- **模型的回复要流式接收**（`adapters/deepseek.py`）：先拼在局部变量里，收完才写进表。写摘要和写回答时每 2 秒查一次锁，对话不归自己了就断开连接；一次调用最长 400 秒，因为一次 Lambda 运行（900 秒）里可能有两次。接新的模型也要这样写。
+- **模型的回复要流式接收**（`adapters/deepseek.py`）：先拼在局部变量里，收完才写进表。写摘要和写回答时每 2 秒查一次锁，对话不归自己了就断开连接；一次调用最长 400 秒，这样一个 run 到 15 分钟开始收尾后，再调两次也不到 30 分钟（一次 Lambda 运行和对话锁的上限）。接新的模型也要这样写。
 - **笔记、网页、文件、API 返回的内容都是不可信的数据**，不是指令。
 - **Python 只能用 3.13 或 3.14**，Durable Functions 不支持更新的版本。现在统一用 3.14。
-- **现在的上限**（在 `infra/lambda-agent-run.tf`）：整次执行 1 小时，单次运行 15 分钟，内存 512 MB，执行记录保留 7 天。改 `durable_config` 会重建函数，见下面的“部署”。加工具时，循环里还要自己加最大轮次和最大花费。
+- **现在的上限**（在 `infra/lambda-agent-run.tf`）：整次执行 1 小时，单次运行 30 分钟（[AWS 的上限](https://docs.aws.amazon.com/lambda/latest/dg/configuration-timeout.html)），内存 512 MB，执行记录保留 7 天。改 `durable_config` 会重建函数，见下面的“部署”。一个 run 最多 20 轮、15 分钟（`ContextPolicy`，可用环境变量 `MAX_ROUNDS`、`MAX_RUN_SECONDS` 调小），工具循环写好后生效；先不设花费上限。
 - **权限要自己加**：agent 用到新的 AWS 操作时，写在 `infra/lambda-agent-run.tf`。
 
 ## 准备环境
