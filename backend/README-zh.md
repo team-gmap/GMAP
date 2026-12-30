@@ -246,7 +246,7 @@ API key 和各服务的 token 绝不存进来。以后接 Claude 时，思考块
 
 其他厂商对自己的思考内容有什么要求，还没查。
 
-**3. agent 超时或被强制结束，谁来收尾**：agent 能捕获的错误，自己标 `failed`、放开对话。它来不及收尾时，用死信队列（SQS）触发 `clean-up-run` 这个小 Lambda 来做。**代码已写好，还没部署。**
+**3. agent 超时或被强制结束，谁来收尾**：agent 能捕获的错误，自己标 `failed`、放开对话。它来不及收尾时，用死信队列（SQS）触发 `clean-up-run` 这个小 Lambda 来做。**已部署，并在测试环境故意弄失败验证过。**
 
 - [AWS 建议](https://docs.aws.amazon.com/lambda/latest/dg/durable-best-practices.html)异步调用 Durable 函数时一定要配死信队列。执行失败、超时或被停止时，会把原始的调用参数送进去，正好是收尾要用的那几个 ID。
 - Durable 执行失败后，Lambda [不会自动重试](https://docs.aws.amazon.com/lambda/latest/dg/durable-execution-sdk-retries.html)，要重试得在 step 里配。

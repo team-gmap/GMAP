@@ -247,7 +247,7 @@ API keys and service tokens are never stored here. When Claude is added, its thi
 
 What the other providers require for their own thinking content has not been checked yet.
 
-**3. Who cleans up when the agent times out or is killed**: for errors the agent can catch, it marks the run `failed` and releases the chat itself. When it has no chance to, a dead-letter queue (SQS) triggers `clean-up-run`, a small Lambda that does the same. **Written, not deployed yet.**
+**3. Who cleans up when the agent times out or is killed**: for errors the agent can catch, it marks the run `failed` and releases the chat itself. When it has no chance to, a dead-letter queue (SQS) triggers `clean-up-run`, a small Lambda that does the same. **Deployed, and checked in the test environment by making runs fail on purpose.**
 
 - [AWS recommends](https://docs.aws.amazon.com/lambda/latest/dg/durable-best-practices.html) always attaching a dead-letter queue when invoking durable functions asynchronously. When an execution fails, times out or is stopped, the original payload is sent there, which holds exactly the ids the cleanup needs.
 - Lambda [does not retry](https://docs.aws.amazon.com/lambda/latest/dg/durable-execution-sdk-retries.html) a failed durable execution. Retries have to be configured on the steps.
