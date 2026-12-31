@@ -6,6 +6,7 @@ checked by scripts/chat.py check.
 """
 
 import json
+from datetime import UTC, datetime
 from typing import Any
 
 import boto3
@@ -16,7 +17,8 @@ from moto import mock_aws
 from gmap.adapters.deepseek import DeepSeekModel
 from gmap.adapters.dynamo_chats import DynamoChatStore
 from gmap.adapters.secrets import SecretVault
-from gmap.domain.model.context import COMPACT_INSTRUCTION, ContextPolicy
+from gmap.domain.command_handlers.tools import Toolbox, current_time_tool
+from gmap.domain.model.context import COMPACT_INSTRUCTION, MISSING_RESULT, ContextPolicy
 from gmap.entrypoints.agent import agent_run
 from gmap.entrypoints.api import cancel_run, chats, memory, model_key, start_run
 from gmap.entrypoints.queue import clean_up_run
@@ -55,8 +57,10 @@ class Stack:
             load = lambda: self.vault.load(f"USER#{user_id}", "deepseek")  # noqa: E731
             return DeepSeekModel(load, "deepseek-flash")
 
+        clock = current_time_tool(lambda: datetime(2026, 12, 31, 0, 30, tzinfo=UTC))
+        toolbox = Toolbox((clock,), self.store)
         monkeypatch.setattr(
-            agent_run, "deps", lambda: agent_run.Deps(self.store, model_for, policy)
+            agent_run, "deps", lambda: agent_run.Deps(self.store, model_for, policy, toolbox)
         )
         monkeypatch.setattr(chats, "deps", lambda: chats.Deps(self.store))
         monkeypatch.setattr(memory, "deps", lambda: memory.Deps(self.store))
@@ -450,3 +454,101 @@ def test_when_the_agent_dies_at_the_very_end_the_cleanup_queue_closes_the_run(
     assert (run["status"], run["reply_seq"]) == ("done", 2)
     deepseek.answers = [(200, completion("Hello!"))]
     assert s.send("hello?", body["chat_id"])[0] == 202
+
+
+# --- tools -------------------------------------------------------------------------------
+
+
+def wants_the_time(*zones: str) -> dict[str, Any]:
+    payload = completion("", finish="tool_calls", reasoning="I have to look this up.")
+    payload["choices"][0]["message"]["tool_calls"] = [
+        {
+            "id": f"call_{i}",
+            "name": "get_current_time",
+            "arguments": json.dumps({"timezone": zone}),
+        }
+        for i, zone in enumerate(zones)
+    ]
+    return payload
+
+
+@mock_aws
+def test_the_agent_uses_a_tool_answers_with_it_and_remembers_it_next_time(monkeypatch, deepseek):
+    s = stack(monkeypatch, deepseek)
+    s.save_key()
+    deepseek.answers = [
+        (200, wants_the_time("Asia/Tokyo", "Nowhere/Land")),
+        (200, completion("It is 09:30 in Tokyo.", reasoning="Only one worked.")),
+        (200, completion("You asked about Tokyo.")),
+    ]
+    _, body = s.send("What time is it in Tokyo and in Nowhere?")
+
+    run = s.run_status(body["run_id"])
+    assert (run["status"], run["reply_seq"]) == ("done", 3)
+    first, second = deepseek.seen[0].body, deepseek.seen[1].body
+    assert [tool["function"]["name"] for tool in first["tools"]] == ["get_current_time"]
+    asked, tokyo, nowhere = second["messages"][2:]
+    assert asked["reasoning_content"] == "I have to look this up."
+    assert [call["id"] for call in asked["tool_calls"]] == ["call_0", "call_1"]
+    assert (tokyo["role"], tokyo["tool_call_id"]) == ("tool", "call_0")
+    assert tokyo["content"].startswith("2026-12-31 09:30:00")
+    assert nowhere["tool_call_id"] == "call_1" and nowhere["content"].startswith("Error: ")
+
+    # The next message sends all of it again, word for word.
+    s.send("What did I ask about?", body["chat_id"])
+    third = deepseek.seen[2].body["messages"]
+    assert third[: len(second["messages"])] == second["messages"]
+    assert third[-2]["reasoning_content"] == "Only one worked."
+
+    # The user sees neither the thinking nor what the tools returned.
+    history = json.dumps(s.messages(body["chat_id"]))
+    assert "It is 09:30 in Tokyo." in history
+    assert "look this up" not in history and "2026-12-31 09:30:00" not in history
+
+
+@mock_aws
+def test_an_interrupt_in_the_middle_of_the_tools_leaves_a_chat_that_still_works(
+    monkeypatch, deepseek
+):
+    s = stack(monkeypatch, deepseek)
+    s.save_key()
+    s.defer = True
+    _, first = s.send("What time is it in Tokyo?")
+    chat_id = first["chat_id"]
+    interrupts: list[Any] = []
+    real_load_round = s.store.load_round
+
+    def interrupted_first(run: Any, seq: int) -> Any:  # just before the tool is started
+        interrupts.append(s.send("Never mind, say hi", chat_id, interrupt=True))
+        return real_load_round(run, seq)
+
+    monkeypatch.setattr(s.store, "load_round", interrupted_first)
+    deepseek.answers = [(200, wants_the_time("Asia/Tokyo")), (200, completion("Hi!"))]
+    s.run_pending()
+
+    ((_, second),) = interrupts
+    assert s.run_status(first["run_id"])["status"] == "interrupted"
+    assert s.run_status(second["run_id"])["status"] == "done"
+    asked, no_result, new_message = deepseek.seen[1].body["messages"][2:]
+    assert asked["tool_calls"][0]["id"] == no_result["tool_call_id"] == "call_0"
+    assert no_result["content"] == f"Error: {MISSING_RESULT}"
+    assert new_message["content"].endswith("Never mind, say hi")
+
+
+@mock_aws
+def test_the_cleanup_does_not_take_a_tool_call_for_the_answer(monkeypatch, deepseek):
+    s = stack(monkeypatch, deepseek)
+    monkeypatch.setattr(clean_up_run, "deps", lambda: clean_up_run.Deps(s.store))
+    s.save_key()
+    deepseek.answers = [(200, wants_the_time("Asia/Tokyo")), (402, {"error": {"message": "x"}})]
+
+    def database_down(run: Any, outcome: Any) -> None:
+        raise ConnectionError("no database")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(s.store, "finish_run", database_down)
+        _, body = s.send("What time is it in Tokyo?")
+
+    ids = {"user_id": ALICE, "space_id": "personal", **body}
+    clean_up_run.handler({"Records": [{"body": json.dumps(ids)}]}, None)
+    assert s.run_status(body["run_id"])["status"] == "failed"

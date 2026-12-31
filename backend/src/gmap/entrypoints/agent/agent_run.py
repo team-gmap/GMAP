@@ -10,6 +10,7 @@ import logging
 import os
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from functools import cache
 from typing import Any
 
@@ -18,7 +19,7 @@ from aws_durable_execution_sdk_python import DurableContext, durable_execution
 from gmap.adapters.durable_steps import DurableSteps
 from gmap.domain.command_handlers.learn import learn
 from gmap.domain.command_handlers.loop import run_agent
-from gmap.domain.command_handlers.tools import Toolbox
+from gmap.domain.command_handlers.tools import Toolbox, current_time_tool
 from gmap.domain.model.context import ContextPolicy
 from gmap.domain.ports.agent_ports import Model
 from gmap.domain.ports.chat_ports import ChatStore
@@ -35,9 +36,7 @@ class Deps:
     chats: ChatStore
     model_for: Callable[[str], Model]  # the model, set up with that user's own key
     policy: ContextPolicy
-    # None: the model is offered no tools. It stays None until DynamoChatStore can save tool
-    # calls and results (ToolStore); then it is Toolbox((current_time_tool(...),), store).
-    toolbox: Toolbox | None = None
+    toolbox: Toolbox | None = None  # None: the model is offered no tools
 
 
 @cache
@@ -64,7 +63,9 @@ def deps() -> Deps:
         return DeepSeekModel(lambda: vault.load(f"USER#{user_id}", "deepseek"), model_name)
 
     policy = policy_from_env(os.environ, CONTEXT_WINDOW_TOKENS)
-    return Deps(DynamoChatStore(table), model_for, policy)
+    store = DynamoChatStore(table)
+    toolbox = Toolbox((current_time_tool(lambda: datetime.now(UTC)),), store)
+    return Deps(store, model_for, policy, toolbox)
 
 
 @durable_execution

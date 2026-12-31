@@ -89,7 +89,7 @@ def converse(
     if status != 202:
         say(f"! {status} {problem_text(started)}")
         return None, chat_id
-    run_id, user_seq, chat_id = started["run_id"], started["seq"], started["chat_id"]
+    run_id, chat_id = started["run_id"], started["chat_id"]
     if "interrupted_run_id" in started:
         say(f"(run {started['interrupted_run_id']} was interrupted; nothing it said is lost)")
     waited = 0
@@ -112,9 +112,10 @@ def converse(
         by = f" by {run['interrupted_by']}" if "interrupted_by" in run else ""
         say(f"! the run was {run['status']}{by}: {run.get('message', '')}")
         return None, chat_id
-    _, page = api.call("GET", f"/v1/chats/{chat_id}/messages?after={user_seq}&limit=5")
-    reply = next(m["content"] for m in page["messages"] if m["seq"] == run["reply_seq"])
-    return reply, chat_id
+    # Replies that ask for tools can come before the answer, so go straight to it.
+    before = run["reply_seq"] - 1
+    _, page = api.call("GET", f"/v1/chats/{chat_id}/messages?after={before}&limit=1")
+    return page["messages"][0]["content"], chat_id
 
 
 def history(api: Api, chat_id: str, say: Callable[[str], None] = print) -> None:
@@ -127,7 +128,8 @@ def history(api: Api, chat_id: str, say: Callable[[str], None] = print) -> None:
         summarised = page["summarised_up_to"]
         for m in page["messages"]:
             mark = "  (summarised for the model)" if m["seq"] <= summarised else ""
-            say(f"[{m['seq']}] {m['role']}{mark}: {m['content']}")
+            tools = f"  (used {', '.join(m['tools_used'])})" if "tools_used" in m else ""
+            say(f"[{m['seq']}] {m['role']}{mark}{tools}: {m['content']}")
             after = m["seq"]
         if not page["has_more"]:
             return
@@ -291,6 +293,21 @@ def check(out: dict[str, Any]) -> int:
         "another user's list is empty",
         chat_id not in [c["chat_id"] for c in bob.call("GET", "/v1/chats")[1]["chats"]],
     )
+
+    # Tools: the model cannot know the time by itself, so it has to look.
+    question = "What time is it right now in Tokyo, and in Sydney?"
+    answer, tools_chat = converse(alice, None, question, quiet)
+    _, page = alice.call("GET", f"/v1/chats/{tools_chat}/messages")
+    used = [name for m in page["messages"] for name in m.get("tools_used", [])]
+    record("a question about the time is answered", answer is not None, (answer or "")[:100])
+    record("it was looked up with a tool", "get_current_time" in used, str(used))
+    record(
+        "the history shows neither thinking nor tool results",
+        all(m["role"] != "tool" and "reasoning" not in m for m in page["messages"]),
+    )
+    answer, _ = converse(alice, tools_chat, "Which two cities did I ask about?", quiet)
+    named = answer is not None and "Tokyo" in answer and "Sydney" in answer
+    record("the chat carries on after using tools", named, (answer or "")[:60])
 
     # Interrupting: start a long answer, then change course before it is written.
     status, long_run = alice.call(

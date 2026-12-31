@@ -441,3 +441,42 @@ def test_a_crash_in_a_later_round_does_not_ask_the_model_again(monkeypatch):
 
     assert len(model.requests) == 2
     assert json.loads(result.result or "null") == {"status": "failed", "error": "internal"}
+
+
+def crash_after_saving_reply(monkeypatch, store: FakeChatStore, number: int) -> None:
+    """The Lambda dies once: reply `number` is in the database, but its step never reported back."""
+    crash_during_model_call(monkeypatch, ScriptedModel(), 0)  # only for how a crash is handled
+    real, saved = store.commit_reply, []
+
+    def commit(*args):
+        message = real(*args)
+        saved.append(1)
+        if len(saved) == number:
+            raise Crash
+        return message
+
+    monkeypatch.setattr(store, "commit_reply", commit)
+
+
+def test_an_answer_that_was_saved_just_before_a_crash_still_counts(monkeypatch):
+    store = FakeChatStore(SMALL_CHAT)
+    model = ScriptedModel(model_reply("4"))
+    crash_after_saving_reply(monkeypatch, store, 1)
+    result = start(monkeypatch, store, model)
+
+    assert json.loads(result.result or "null") == {"status": "done"}
+    assert store.outcome is not None and store.outcome.get("reply_seq") == 4
+    assert len(model.requests) == 1
+
+
+def test_a_tool_call_that_was_saved_just_before_a_crash_is_carried_out(monkeypatch):
+    store = FakeChatStore(SMALL_CHAT)
+    clock = current_time_tool(lambda: datetime(2026, 12, 31, 0, 30, tzinfo=UTC))
+    asks = tool_reply(("get_current_time", '{"timezone": "Asia/Tokyo"}'))
+    model = ScriptedModel(asks, model_reply("It is 09:30."))
+    crash_after_saving_reply(monkeypatch, store, 1)
+    result = start(monkeypatch, store, model, Toolbox((clock,), store))
+
+    assert json.loads(result.result or "null") == {"status": "done"}
+    assert store.messages[5]["content"] == "It is 09:30."
+    assert len(model.requests) == 2

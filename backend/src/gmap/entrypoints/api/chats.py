@@ -51,9 +51,14 @@ def _chat_view(chat: Chat) -> dict[str, str]:
 
 
 def _message_view(message: Message) -> dict[str, Any]:
+    """What the user may see of a message: never the model's thinking. A reply that only asks for
+    tools has no text, but it always has tools_used."""
     view: dict[str, Any] = {key: message[key] for key in ("seq", "role", "content", "created_at")}  # type: ignore[literal-required]
     if message.get("truncated"):
         view["truncated"] = True
+    if "tool_calls" in message:
+        # Names only: what the model asked for and what came back can hold anything.
+        view["tools_used"] = [call["name"] for call in message["tool_calls"]]
     return view
 
 

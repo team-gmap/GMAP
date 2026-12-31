@@ -33,7 +33,10 @@ def aws_settings(monkeypatch):
 def test_every_function_builds_from_the_settings_terraform_gives_it(aws_settings):
     assert agent_run.deps().policy.compact_at == 600_000
     assert agent_run.deps().model_for("u1") is not None
-    assert agent_run.deps().toolbox is None  # until the real store can save tool calls
+    toolbox = agent_run.deps().toolbox
+    assert toolbox is not None
+    assert [spec["name"] for spec in toolbox.specs] == ["get_current_time"]
+    assert toolbox.store is agent_run.deps().chats
     assert chats.deps().chats is not None
     assert memory.deps().chats is not None
     assert cancel_run.deps().chats is not None

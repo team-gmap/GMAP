@@ -79,8 +79,8 @@ class ContextPolicy:
     # what it has. They stop a model that would go on calling tools for ever.
     max_rounds: int = 20  # calls to the model in one run, before that last one
     # Checked between calls. At worst one more call starts just before it and the closing answer
-    # follows, 400 seconds each: about 28 minutes, inside both the hold on the chat and one
-    # Lambda invocation (30 minutes each). Retries can still take it past that.
+    # follows, 400 seconds each: about 28 minutes, inside one Lambda invocation (30 minutes) and
+    # well inside the hold on the chat. Retries can still take it past the first of these.
     max_run_seconds: int = 15 * 60
 
     def __post_init__(self) -> None:

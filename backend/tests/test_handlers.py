@@ -10,6 +10,7 @@ from gmap.domain.exceptions.chat_exceptions import ChatBusy, ChatNotFound
 from gmap.domain.model.chat import Chat, Message, MessagePage, RunStatus
 from gmap.domain.model.ids import new_id
 from gmap.domain.model.memory import Memory, memory_id_for
+from gmap.domain.model.tool import ToolCall
 from gmap.entrypoints.api import cancel_run as cancel_run_handler
 from gmap.entrypoints.api import chats as chats_handler
 from gmap.entrypoints.api import memory as memory_handler
@@ -450,6 +451,37 @@ def test_listing_passes_a_page_size_inside_the_allowed_range(world):
 def test_bad_list_parameters_are_rejected(world, query):
     status, body = answer(chats_handler.handler(event("GET", "/v1/chats", query=query), None))
     assert status == 400 and is_problem(body, 400, "INVALID_PARAMETER")
+
+
+def test_a_message_shows_which_tools_were_used_but_not_the_thinking_or_the_arguments(
+    world, monkeypatch
+):
+    asked = Message(
+        seq=2,
+        role="assistant",
+        content="",
+        tokens=7,
+        created_at="t",
+        run_id="r-internal",
+        reasoning="secret thoughts",
+        tool_calls=[ToolCall(id="call-0", name="get_current_time", arguments='{"private": 1}')],
+    )
+    page = MessagePage(messages=[asked], has_more=False, summary_upto=0)
+    monkeypatch.setattr(world.api, "read_messages", lambda *args: page)
+    path = {"chat_id": world.api.chat_id}
+    status, body = answer(
+        chats_handler.handler(event("GET", "/v1/chats/{chat_id}/messages", path=path), None)
+    )
+    assert status == 200
+    assert body["messages"] == [
+        {
+            "seq": 2,
+            "role": "assistant",
+            "content": "",
+            "created_at": "t",
+            "tools_used": ["get_current_time"],
+        }
+    ]
 
 
 def test_messages_show_what_the_user_needs_and_nothing_internal(world):

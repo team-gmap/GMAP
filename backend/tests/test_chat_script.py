@@ -65,7 +65,7 @@ def test_converse_waits_for_the_run_then_returns_the_answer(fake):
             (200, {"status": "running"}),
             (200, {"status": "done", "reply_seq": 4}),
         ],
-        ("GET", "/v1/chats/c-1/messages?after=3&limit=5"): [
+        ("GET", "/v1/chats/c-1/messages?after=3&limit=1"): [
             (200, {"messages": [{"seq": 4, "role": "assistant", "content": "pong"}]})
         ],
     }
@@ -87,7 +87,7 @@ def test_a_first_message_starts_a_chat_and_says_which(fake):
     fake.routes = {
         ("POST", "/v1/runs"): [(202, {"run_id": "r-1", "chat_id": "c-new", "seq": 1})],
         ("GET", "/v1/runs/r-1"): [(200, {"status": "done", "reply_seq": 2})],
-        ("GET", "/v1/chats/c-new/messages?after=1&limit=5"): [
+        ("GET", "/v1/chats/c-new/messages?after=1&limit=1"): [
             (200, {"messages": [{"seq": 2, "role": "assistant", "content": "hi"}]})
         ],
     }
@@ -103,7 +103,7 @@ def test_converse_can_interrupt_a_run_that_is_still_going(fake):
             (202, {"run_id": "r-2", "chat_id": "c-1", "seq": 3, "interrupted_run_id": "r-1"})
         ],
         ("GET", "/v1/runs/r-2"): [(200, {"status": "done", "reply_seq": 4})],
-        ("GET", "/v1/chats/c-1/messages?after=3&limit=5"): [
+        ("GET", "/v1/chats/c-1/messages?after=3&limit=1"): [
             (200, {"messages": [{"seq": 4, "role": "assistant", "content": "Sydney"}]})
         ],
     }
@@ -183,6 +183,27 @@ def test_what_is_remembered_is_listed_and_can_be_forgotten(fake):
     chat_script.show_memory(fake.api(), lines.append)
     assert lines == ["m-1  [fact]  Is vegetarian"]
     assert chat_script.forget(fake.api(), "m-1", lines.append) == 0
+
+
+def test_the_answer_is_found_however_many_tool_replies_come_before_it(fake):
+    fake.routes = {
+        ("POST", "/v1/runs"): [(202, {"run_id": "r-1", "chat_id": "c-1", "seq": 1})],
+        ("GET", "/v1/runs/r-1"): [(200, {"status": "done", "reply_seq": 12})],
+        ("GET", "/v1/chats/c-1/messages?after=11&limit=1"): [
+            (200, {"messages": [{"seq": 12, "role": "assistant", "content": "09:30"}]})
+        ],
+    }
+    answer, _ = chat_script.converse(fake.api(), "c-1", "what time is it?", lambda m: None)
+    assert answer == "09:30"
+
+
+def test_history_shows_which_tools_were_used(fake):
+    asked = {"seq": 2, "role": "assistant", "content": "", "tools_used": ["get_current_time"]}
+    page = {"messages": [asked], "has_more": False, "summarised_up_to": 0}
+    fake.routes = {("GET", "/v1/chats/c-1/messages?after=0&limit=200"): [(200, page)]}
+    lines: list[str] = []
+    chat_script.history(fake.api(), "c-1", lines.append)
+    assert lines == ["[2] assistant  (used get_current_time): "]
 
 
 def test_history_marks_what_was_summarised_for_the_model(fake):

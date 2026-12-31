@@ -19,6 +19,7 @@ from gmap.domain.exceptions.chat_exceptions import ChatBusy, ChatNotFound
 from gmap.domain.model.chat import NewReply, Summary
 from gmap.domain.model.memory import Learned, memory_id_for
 from gmap.domain.model.run import RUN_LEASE_SECONDS, Failure, Outcome
+from gmap.domain.model.tool import ToolCall, ToolResult
 
 ALICE, BOB, SPACE = "alice-sub", "bob-sub", "personal"
 
@@ -231,10 +232,11 @@ def test_a_reply_is_saved_and_updates_the_chat_size(world):
     assert saved["role"] == "assistant"
     chat = store.load_chat(run)
     assert (chat["next_seq"], chat["ctx_tokens"], chat["ctx_messages"]) == (3, 777, 2)
-    stored = table.get_item(Key={"pk": owner_key(ALICE, SPACE), "sk": f"RSN#{chat_id}#0000000002"})[
-        "Item"
-    ]
-    assert stored["content"] == "thought"  # the thinking is kept, in its own item
+    key = {"pk": owner_key(ALICE, SPACE), "sk": message_sk(chat_id, 2)}
+    stored = table.get_item(Key=key)["Item"]
+    assert (stored["content"], stored["reasoning"]) == ("42", "thought")  # one reply, one item
+    items = table.scan()["Items"]
+    assert sorted(i["sk"].split("#")[0] for i in items) == ["CHAT", "MSG", "MSG", "RUN"]
 
 
 def test_saving_the_same_reply_twice_leaves_one_message(world):
@@ -254,6 +256,140 @@ def test_a_reply_cut_short_is_marked(world):
     _, seq, run = begin(store)
     cut = NewReply(content="half", reasoning="", tokens=3, ctx_tokens=9, truncated=True)
     assert store.commit_reply(run, seq + 1, cut).get("truncated") is True
+
+
+# --- tool calls and their results --------------------------------------------------------
+
+
+def asks(*names: str, text: str = "") -> NewReply:
+    """A reply that asks for one tool per name; their ids are call-0, call-1 ..."""
+    calls = [ToolCall(id=f"call-{i}", name=n, arguments="{}") for i, n in enumerate(names)]
+    return NewReply(
+        content=text,
+        reasoning="look it up",
+        tool_calls=calls,
+        tokens=10,
+        ctx_tokens=500,
+        truncated=False,
+    )
+
+
+def result(index: int, content: str = "09:30", is_error: bool = False) -> ToolResult:
+    return ToolResult(call_id=f"call-{index}", content=content, is_error=is_error, tokens=7)
+
+
+def test_a_tool_round_comes_back_whole_and_in_order(world):
+    store, _, _ = world
+    chat_id, _, run = begin(store)
+    store.commit_reply(run, 2, asks("clock", "clock"))
+    store.save_tool_result(run, 2, 1, result(1, "no such zone", is_error=True))
+    store.save_tool_result(run, 2, 0, result(0))  # saved out of order
+    store.commit_reply(run, 3, reply("It is 09:30."))
+
+    messages = store.load_messages(run, store.load_chat(run))
+    assert [(m["seq"], m["role"], m["content"]) for m in messages] == [
+        (1, "user", "hello there"),
+        (2, "assistant", ""),
+        (2, "tool", "09:30"),
+        (2, "tool", "no such zone"),
+        (3, "assistant", "It is 09:30."),
+    ]
+    asked, first, second = messages[1:4]
+    assert asked.get("reasoning") == "look it up"
+    assert asked.get("tool_calls") == asks("clock", "clock").get("tool_calls")
+    assert (first.get("call_id"), first.get("is_error")) == ("call-0", False)
+    assert (second.get("call_id"), second.get("is_error")) == ("call-1", True)
+    assert store.load_round(run, 2) == messages[1:4]
+    assert store.load_round(run, 3) == messages[4:]
+    assert store.load_chat(run)["next_seq"] == 4  # results take no number of their own
+
+
+def test_the_first_result_saved_for_a_call_stays(world):
+    store, _, _ = world
+    _, _, run = begin(store)
+    store.commit_reply(run, 2, asks("clock"))
+    store.save_tool_result(run, 2, 0, result(0, "first"))
+    store.save_tool_result(run, 2, 0, result(0, "second"))
+    assert [m["content"] for m in store.load_round(run, 2)[1:]] == ["first"]
+
+
+def test_a_result_that_arrives_after_an_interrupt_lands_before_the_new_message(world):
+    store, _, _ = world
+    chat_id, _, old = begin(store)
+    store.commit_reply(old, 2, asks("clock"))
+    store.take_over_turn(ALICE, SPACE, chat_id, "r-2", "never mind")
+    store.save_tool_result(old, 2, 0, result(0))
+
+    new = store.load_run(ALICE, SPACE, "r-2")
+    messages = store.load_messages(new, store.load_chat(new))
+    assert [m["role"] for m in messages] == ["user", "assistant", "tool", "user"]
+
+
+def test_a_round_is_found_only_by_the_run_that_wrote_it(world):
+    store, _, _ = world
+    chat_id, _, old = begin(store)
+    store.commit_reply(old, 2, asks("clock"))
+    store.take_over_turn(ALICE, SPACE, chat_id, "r-2", "never mind")
+    new = store.load_run(ALICE, SPACE, "r-2")
+    for run, seq in [(new, 2), (old, 1), (old, 3), (old, 4)]:
+        with pytest.raises(LookupError):
+            store.load_round(run, seq)
+
+
+def test_the_history_leaves_tool_results_out_and_still_fills_its_pages(world):
+    store, _, _ = world
+    chat_id, _, run = begin(store)
+    store.commit_reply(run, 2, asks(*["clock"] * 30))
+    for index in range(30):
+        store.save_tool_result(run, 2, index, result(index))
+    store.commit_reply(run, 3, reply("done"))
+
+    first = store.read_messages(ALICE, SPACE, chat_id, 0, 2)
+    assert ([m["seq"] for m in first["messages"]], first["has_more"]) == ([1, 2], True)
+    second = store.read_messages(ALICE, SPACE, chat_id, 2, 2)
+    assert ([m["seq"] for m in second["messages"]], second["has_more"]) == ([3], False)
+    everything = store.read_messages(ALICE, SPACE, chat_id, 0, 50)["messages"]
+    assert [m["role"] for m in everything] == ["user", "assistant", "assistant"]
+
+
+def test_a_reply_that_asks_for_tools_is_not_the_answer(world):
+    store, _, _ = world
+    _, _, run = begin(store)
+    assert store.find_reply(run) is None
+    store.commit_reply(run, 2, asks("clock", text="Let me look."))
+    store.commit_reply(run, 3, asks("clock"))
+    assert store.find_reply(run) is None
+    store.commit_reply(run, 4, reply("It is 09:30."))
+    assert store.find_reply(run) == 4
+
+
+def test_another_runs_answer_is_not_taken_for_this_ones(world):
+    store, _, _ = world
+    chat_id, _, old = begin(store)
+    store.commit_reply(old, 2, asks("clock"))
+    store.take_over_turn(ALICE, SPACE, chat_id, "r-2", "never mind")
+    new = store.load_run(ALICE, SPACE, "r-2")
+    store.commit_reply(new, 4, reply("Fine."))
+    assert store.find_reply(old) is None
+    assert store.find_reply(new) == 4
+
+
+def test_interrupting_a_run_in_the_middle_of_its_tools_marks_it_interrupted(world):
+    store, _, _ = world
+    chat_id, _, old = begin(store)
+    store.commit_reply(old, 2, asks("clock"))
+    _, interrupted = store.take_over_turn(ALICE, SPACE, chat_id, "r-2", "never mind")
+    assert interrupted == "r-1"
+    assert store.get_run(ALICE, SPACE, "r-1")["status"] == "interrupted"
+
+
+def test_a_run_that_answered_after_using_tools_is_not_cut_off(world):
+    store, _, _ = world
+    chat_id, _, old = begin(store)
+    store.commit_reply(old, 2, asks("clock"))
+    store.commit_reply(old, 3, reply("It is 09:30."))
+    _, interrupted = store.take_over_turn(ALICE, SPACE, chat_id, "r-2", "thanks")
+    assert interrupted is None
 
 
 # --- summaries ---------------------------------------------------------------------------
@@ -819,6 +955,8 @@ CALLS = {
     "load_chat": lambda s, run: s.load_chat(run),
     "load_messages": lambda s, run: s.load_messages(run, ANY_CHAT),
     "load_memories": lambda s, run: s.load_memories(run),
+    "find_reply": lambda s, run: s.find_reply(run),
+    "load_round": lambda s, run: s.load_round(run, 2),
     "list_chats": lambda s, run: s.list_chats(ALICE, SPACE, None, 5),
     "get_run": lambda s, run: s.get_run(ALICE, SPACE, "r-1"),
     "create_chat": lambda s, run: s.create_chat(ALICE, SPACE),

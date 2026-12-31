@@ -5,7 +5,7 @@ The owner is part of the partition key, so a lookup can only ever find the owner
     pk = USER#<sub>#SPACE#<space>        sk
          the chat                        CHAT#<chat_id>
          one message                     MSG#<chat_id>#<seq, 10 digits>
-         the model's thinking for it     RSN#<chat_id>#<seq>      (kept apart: not read every turn)
+         what one of its tools returned  MSG#<chat_id>#<seq>#<which call, 2 digits>
          a summary                       SUM#<chat_id>#<covers up to seq>
          a run                           RUN#<run_id>
          a note about the user           MEM#<memory_id>          (shared by all the owner's chats)
@@ -39,6 +39,7 @@ from gmap.domain.model.context import message_tokens
 from gmap.domain.model.ids import new_id
 from gmap.domain.model.memory import MAX_MEMORIES, Learned, Memory, memory_id_for
 from gmap.domain.model.run import RUN_LEASE_SECONDS, Failure, Outcome, Run, WorkspaceKind
+from gmap.domain.model.tool import ToolResult
 
 DEFAULT_TITLE = "New chat"
 TITLE_CHARS = 60
@@ -60,6 +61,7 @@ TRANSACT_WAIT_SECONDS = 0.05  # doubled after each try; short, as API calls have
 SHORT_WAITS = (0.05, 0.1)  # seconds between tries of a plain write an API call waits for
 # About 25 seconds, for saving what the model was paid to write: it is not asked twice.
 SAVE_WAITS = (0.5, 1, 2, 4, 8, 8)
+FILTERED_PAGE = 200  # items to look at in one go when some will be left out
 MAX_PAGES = 20  # a page is at most 1 MB: far more than a chat can hold after compaction
 SEQ_DIGITS = 10
 LAST_SEQ = "9" * SEQ_DIGITS
@@ -82,8 +84,9 @@ def message_sk(chat_id: str, seq: int) -> str:
     return f"MSG#{chat_id}#{seq:0{SEQ_DIGITS}d}"
 
 
-def reasoning_sk(chat_id: str, seq: int) -> str:
-    return f"RSN#{chat_id}#{seq:0{SEQ_DIGITS}d}"
+def tool_result_sk(chat_id: str, seq: int, index: int) -> str:
+    """Sorts right after the reply that asked for the tool, and before the next message."""
+    return f"{message_sk(chat_id, seq)}#{index:02d}"
 
 
 def summary_sk(chat_id: str, upto: int) -> str:
@@ -177,7 +180,22 @@ def _message_from(item: Mapping[str, Any]) -> Message:
     )
     if item.get("truncated"):
         message["truncated"] = True
+    if "reasoning" in item:
+        message["reasoning"] = item["reasoning"]
+    if "tool_calls" in item:
+        message["tool_calls"] = item["tool_calls"]
+    if "call_id" in item:
+        message["call_id"] = item["call_id"]
+        message["is_error"] = item["is_error"]
     return message
+
+
+def _is_answer(item: Mapping[str, Any] | None, run_id: str) -> bool:
+    """Is this message the run's answer? Not if it only asks for tools, and not if another run
+    wrote it: one that took the chat over before this one answered."""
+    if not item or item["role"] != "assistant" or item["run_id"] != run_id:
+        return False
+    return "tool_calls" not in item
 
 
 @_translated
@@ -212,8 +230,17 @@ class DynamoChatStore:
                     raise StoreUnavailable("the transaction kept being refused") from None
             time.sleep(random.uniform(0.5, 1.0) * TRANSACT_WAIT_SECONDS * 2**attempt)
 
-    def _query(self, pk: str, low: str, high: str, *, limit: int | None = None) -> list[Any]:
-        """Items with low <= sk <= high, in key order, following pages up to MAX_PAGES."""
+    def _query(
+        self,
+        pk: str,
+        low: str,
+        high: str,
+        *,
+        limit: int | None = None,
+        tool_results: bool = True,
+    ) -> list[Any]:
+        """Items with low <= sk <= high, in key order, following pages up to MAX_PAGES.
+        With tool_results=False, what tools returned is left out and does not count."""
         params: dict[str, Any] = {
             "KeyConditionExpression": "#pk = :pk AND #sk BETWEEN :lo AND :hi",
             "ExpressionAttributeNames": {"#pk": "pk", "#sk": "sk"},
@@ -222,6 +249,12 @@ class DynamoChatStore:
         }
         if limit is not None:
             params["Limit"] = limit
+        if not tool_results:
+            params["FilterExpression"] = "#role <> :tool"
+            params["ExpressionAttributeNames"]["#role"] = "role"
+            params["ExpressionAttributeValues"][":tool"] = "tool"
+            # DynamoDB counts its limit before the filter: a small one could fill up with results.
+            params["Limit"] = max(limit or 0, FILTERED_PAGE)
         found: list[Any] = []
         for _ in range(MAX_PAGES):
             page = self._table.query(**params)
@@ -355,10 +388,13 @@ class DynamoChatStore:
             seq=seq,
             role="assistant",
             content=reply["content"],
+            reasoning=reply["reasoning"],
             tokens=reply["tokens"],
             created_at=_iso(now),
             run_id=run["run_id"],
         )
+        if "tool_calls" in reply:
+            message["tool_calls"] = reply["tool_calls"]
         if reply["truncated"]:
             message["truncated"] = True
         items: list[dict[str, Any]] = [
@@ -368,24 +404,7 @@ class DynamoChatStore:
                     "Item": {"pk": owner, "sk": message_sk(run["chat_id"], seq), **message},
                     **NOT_EXISTS,
                 }
-            }
-        ]
-        if reply["reasoning"]:
-            items.append(
-                {
-                    "Put": {
-                        "TableName": self._name,
-                        "Item": {
-                            "pk": owner,
-                            "sk": reasoning_sk(run["chat_id"], seq),
-                            "content": reply["reasoning"],
-                            "run_id": run["run_id"],
-                        },
-                        **NOT_EXISTS,
-                    }
-                }
-            )
-        items.append(
+            },
             {
                 "Update": {
                     "TableName": self._name,
@@ -408,8 +427,8 @@ class DynamoChatStore:
                         ":run": run["run_id"],
                     },
                 }
-            }
-        )
+            },
+        ]
         try:  # the answer is paid for and only held here: wait much longer than for other writes
             _retrying(lambda: self._transact(items), SAVE_WAITS)
         except _Cancelled:
@@ -421,13 +440,17 @@ class DynamoChatStore:
         return message
 
     def find_reply(self, run: Run) -> int | None:
+        """A run's replies follow the user's message one after the other: first those that ask
+        for tools, then the answer."""
         owner = owner_key(run["user_id"], run["space_id"])
-        seq = run["user_seq"] + 1  # where commit_reply puts the answer
+        seq = run["user_seq"] + 1
         item = self._get(owner, message_sk(run["chat_id"], seq))
-        # Another run can own this seq: one that took the chat over before this one answered.
-        if not item or item["run_id"] != run["run_id"]:
-            return None
-        return seq
+        while item and item["run_id"] == run["run_id"]:
+            if _is_answer(item, run["run_id"]):
+                return seq
+            seq += 1
+            item = self._get(owner, message_sk(run["chat_id"], seq))
+        return None
 
     def finish_run(self, run: Run, outcome: Outcome) -> None:
         owner = owner_key(run["user_id"], run["space_id"])
@@ -525,6 +548,39 @@ class DynamoChatStore:
             )
         )
 
+    # --- ToolStore: tool calls and their results ---------------------------------------
+
+    def load_round(self, run: Run, seq: int) -> list[Message]:
+        owner = owner_key(run["user_id"], run["space_id"])
+        first = message_sk(run["chat_id"], seq)
+        items = self._query(owner, first, f"{first}#~")
+        if not items or items[0]["role"] != "assistant" or items[0]["run_id"] != run["run_id"]:
+            raise LookupError("this run saved no such reply")
+        return [_message_from(item) for item in items]
+
+    def save_tool_result(self, run: Run, seq: int, index: int, result: ToolResult) -> None:
+        message = Message(
+            seq=seq,
+            role="tool",
+            content=result["content"],
+            tokens=result["tokens"],
+            created_at=_iso(self._clock()),
+            run_id=run["run_id"],
+            call_id=result["call_id"],
+            is_error=result["is_error"],
+        )
+        item = {
+            "pk": owner_key(run["user_id"], run["space_id"]),
+            "sk": tool_result_sk(run["chat_id"], seq, index),
+            **message,
+        }
+        # The tool has done its work, so its result is worth waiting for. The chat's lock is not
+        # checked: see the port.
+        _retrying(
+            lambda: self._conditional(lambda: self._table.put_item(Item=item, **NOT_EXISTS)),
+            SAVE_WAITS,
+        )
+
     # --- ChatApi: what the request handlers need -------------------------------------
 
     def create_chat(self, user_id: str, space_id: str) -> Chat:
@@ -575,6 +631,7 @@ class DynamoChatStore:
             message_sk(chat_id, after + 1),
             message_sk(chat_id, int(LAST_SEQ)),
             limit=limit + 1,
+            tool_results=False,
         )
         return MessagePage(
             messages=[_message_from(i) for i in found[:limit]],
@@ -729,10 +786,12 @@ class DynamoChatStore:
     def _unfinished(self, owner: str, holder: str, chat: Chat) -> str | None:
         """The holder, if it is still working on its answer. None when the answer is already
         saved: it only has to finish up, and there is nothing to cut off."""
-        item = self._get(owner, run_sk(holder))
-        if not item or item["status"] != "running":
+        run = self._get(owner, run_sk(holder))
+        if not run or run["status"] != "running":
             return None
-        return None if chat["next_seq"] > int(item["user_seq"]) + 1 else holder
+        # While a run holds the chat only that run adds to it, so its answer would be the last one.
+        last = self._get(owner, message_sk(chat["chat_id"], chat["next_seq"] - 1))
+        return None if _is_answer(last, holder) else holder
 
     def cancel_run(self, user_id: str, space_id: str, run_id: str) -> bool:
         """Stop a run without sending anything new. True if this call stopped it."""

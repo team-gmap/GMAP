@@ -102,7 +102,17 @@ def run_agent(
                 wrap_up=wrap_up,
                 now=now,
             )
-            result = steps.run(step, ask, paid=True)
+            try:
+                result = steps.run(step, ask, paid=True)
+            except StepFailed as failed:
+                if failed.error_type == ModelUnavailable.__name__:
+                    raise  # it never answered
+                # The function may have died just after the reply was saved. Then it is there,
+                # paid for, and the run can carry on from it.
+                look = partial(_find_saved, run, chats, run["user_seq"] + 1 + round_number, now)
+                result = steps.run(f"recover-{round_number}", look, retry=True)
+                if not result["ok"]:
+                    raise
             if not result["ok"]:
                 return _failed(Failure(result["code"]), compacted, step, usage)
             if "usage" in result:
@@ -315,6 +325,17 @@ def _reply(
     except StoreUnavailable:  # not raised: the retried step would pay for the answer again
         return {"ok": False, "code": Failure.INTERNAL}
     return {**_saved(seq, calls, now), "usage": reply["usage"]}
+
+
+def _find_saved(
+    run: Run, chats: ChatStore, seq: int, now: Callable[[], datetime]
+) -> dict[str, Any]:
+    """Did a step that never reported back save its reply all the same?"""
+    messages = chats.load_messages(run, chats.load_chat(run))
+    reply = _own_reply(messages, run, seq)
+    if reply is None:
+        return {"ok": False}
+    return _saved(seq, reply.get("tool_calls", []), now)
 
 
 def _own_reply(messages: list[Message], run: Run, seq: int) -> Message | None:
