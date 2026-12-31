@@ -7,6 +7,12 @@ chat can hold hundreds of thousands of tokens. Steps read and write the chat sto
 A resumed run therefore re-reads the chat inside the step that needs it, and every write is safe
 to repeat.
 
+A model call costs the user money, so the same answer is never paid for twice:
+- A result that cannot be saved is lost. The store already waits out a failure; if that is not
+  enough, the step reports it instead of raising, which would run the model call once more.
+- A step that calls the model is `paid`: if the function dies inside it, it is not run again.
+- The model adapter asks for no retry once output, text or a tool call, has started to arrive.
+
 Step names are part of the saved history of a running execution: do not rename them.
 """
 
@@ -20,6 +26,7 @@ from gmap.domain.exceptions.agent_exceptions import (
     ModelRefused,
     ModelUnavailable,
     StepFailed,
+    StoreUnavailable,
     Superseded,
 )
 from gmap.domain.model.chat import Message, NewReply, Summary, holds_chat
@@ -65,7 +72,7 @@ def run_agent(
     wrap_up = False
     round_number = 0
     try:
-        plan = steps.run("prepare", lambda: _prepare(run, chats, policy, now))
+        plan = steps.run("prepare", lambda: _prepare(run, chats, policy, now), retry=True)
         if not plan["owner"]:
             return _failed(Failure.SUPERSEDED, compacted, "prepare")
         if plan["compact"]:
@@ -73,7 +80,7 @@ def run_agent(
                 done = steps.run(
                     "compact",
                     lambda: _compact(run, chats, model, policy, plan["today"], toolbox),
-                    retry=True,
+                    paid=True,
                 )
             except StepFailed:  # carry on without a summary; the size check decides if we can
                 done = {"ok": False, "code": Failure.MODEL_UNAVAILABLE}
@@ -95,7 +102,7 @@ def run_agent(
                 wrap_up=wrap_up,
                 now=now,
             )
-            result = steps.run(step, ask, retry=True)
+            result = steps.run(step, ask, paid=True)
             if not result["ok"]:
                 return _failed(Failure(result["code"]), compacted, step, usage)
             if "usage" in result:
@@ -238,6 +245,8 @@ def _compact(
         )
     except Superseded:
         return {"ok": False, "code": Failure.SUPERSEDED}
+    except StoreUnavailable:  # not raised: the retried step would pay for the summary again
+        return {"ok": False, "code": Failure.INTERNAL}
     return {"ok": True, "upto": upto, "summary_tokens": summary["tokens"]}
 
 
@@ -303,6 +312,8 @@ def _reply(
         chats.commit_reply(run, seq, new_reply)
     except Superseded:
         return {"ok": False, "code": Failure.SUPERSEDED}
+    except StoreUnavailable:  # not raised: the retried step would pay for the answer again
+        return {"ok": False, "code": Failure.INTERNAL}
     return {**_saved(seq, calls, now), "usage": reply["usage"]}
 
 

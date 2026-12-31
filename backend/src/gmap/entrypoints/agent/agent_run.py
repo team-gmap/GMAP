@@ -73,11 +73,11 @@ def handler(event: dict[str, Any], context: DurableContext) -> dict[str, str]:
     steps = DurableSteps(context)
     # Only ids arrive in the event, from our own start function. The record is the truth.
     user_id, space_id, run_id = event["user_id"], event["space_id"], event["run_id"]
-    run = steps.run("load-run", lambda: d.chats.load_run(user_id, space_id, run_id))
+    run = steps.run("load-run", lambda: d.chats.load_run(user_id, space_id, run_id), retry=True)
 
     model = d.model_for(run["user_id"])
     outcome = run_agent(run, d.chats, model, steps, d.policy, toolbox=d.toolbox)
-    steps.run("finish", lambda: d.chats.finish_run(run, outcome))
+    steps.run("finish", lambda: d.chats.finish_run(run, outcome), patient=True)
     # Only now, with the answer saved and the chat handed back: the user is not kept waiting,
     # and whatever goes wrong while learning leaves the answer as it is.
     learned = learn(run, outcome, d.chats, model, steps, d.policy)

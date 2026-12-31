@@ -57,6 +57,9 @@ class DeepSeekModel:
         # (it could echo a key) rides along as __cause__ or __context__.
         problem: Exception | None = None
         reply: ModelReply | None = None
+        text: list[str] = []
+        thinking: list[str] = []
+        calls: dict[int, ToolCall] = {}
         started = time.monotonic()
         try:
             stream = client.chat.completions.create(
@@ -68,12 +71,16 @@ class DeepSeekModel:
                 **options,
             )
             with stream:  # leaving this block, for whatever reason, closes the connection
-                reply = _read(stream, started, still_wanted)
+                reply = _read(stream, text, thinking, calls, started, still_wanted)
         except openai.APIStatusError as error:
             problem = _for_status(error.status_code)
         except openai.APIError:  # no connection, a long silence, or an error part-way
             problem = ModelUnavailable("the answer did not arrive in full")
+        except ModelUnavailable as error:  # from _read: cut off, or kept waiting
+            problem = error
         if reply is None:
+            if text or thinking or calls:  # these pieces are billed: asking again would pay twice
+                raise ModelRefused(Failure.MODEL_UNAVAILABLE)
             raise problem or ModelUnavailable("no answer from the model")
         return reply
 
@@ -102,13 +109,16 @@ def _to_deepseek(message: dict[str, Any], *, with_tools: bool) -> dict[str, Any]
 
 
 def _read(
-    chunks: Iterable[ChatCompletionChunk], started: float, still_wanted: Callable[[], bool] | None
+    chunks: Iterable[ChatCompletionChunk],
+    text_parts: list[str],
+    reasoning_parts: list[str],
+    calls: dict[int, ToolCall],
+    started: float,
+    still_wanted: Callable[[], bool] | None,
 ) -> ModelReply:
     """Put the answer together piece by piece. It lives only in this call: nothing is stored
-    until the whole answer is here."""
-    text_parts: list[str] = []
-    reasoning_parts: list[str] = []
-    calls: dict[int, ToolCall] = {}
+    until the whole answer is here. The caller passes the collections in, so that after a failure
+    it can tell whether any output had arrived."""
     finish_reason: str | None = None
     usage: object = None
     last_check = started

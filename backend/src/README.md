@@ -138,7 +138,7 @@ See "Adding an endpoint" in [backend/README.md](../README.md). If it needs a new
 
 1. Write it in `domain/command_handlers/`, wrapped in `steps.run("<name>", ...)`.
 2. The result is saved in a checkpoint: return ids, flags and counts, never message text or a key.
-3. Use `retry=True` only if doing it twice is safe. Only `Transient` errors are retried.
+3. Use `retry=True` only if doing it twice is safe. Only `Transient` errors are retried. `patient=True` retries for several minutes: only for a step that costs nothing to repeat (`finish`). A step that calls the model uses `paid=True`: it retries `Transient` errors, is not run again if the function dies inside it, and must not raise when saving the model's result fails.
 4. Never rename or reorder existing steps.
 5. Tests: the flow with fake ports (`tests/test_agent_loop.py`); retries and checkpoints with the SDK's local runner (`tests/test_agent_run_handler.py`).
 

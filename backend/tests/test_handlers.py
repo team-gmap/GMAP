@@ -489,6 +489,19 @@ def test_a_run_reports_its_status_and_a_plain_reason_when_it_failed(world):
     assert "no balance" in body["message"]
 
 
+def test_a_run_that_failed_on_our_side_asks_the_user_to_send_again(world):
+    run_id = new_id("r")
+    world.api.statuses[run_id] = RunStatus(
+        run_id=run_id, chat_id=world.api.chat_id, user_seq=5, status="failed", error="internal"
+    )
+    status, body = answer(
+        chats_handler.handler(event("GET", "/v1/runs/{run_id}", path={"run_id": run_id}), None)
+    )
+
+    assert status == 200
+    assert body["message"] == "Something went wrong on our side. Send your message again."
+
+
 def test_an_interrupted_run_says_which_run_took_over(world):
     run_id = new_id("r")
     world.api.statuses[run_id] = RunStatus(

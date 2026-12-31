@@ -93,10 +93,10 @@ resource "aws_lambda_function" "agent_run" {
   source_code_hash = filebase64sha256(local.lambda_package)
   memory_size      = 512
   # 每次实际运行最长 30 分钟（AWS 的上限），让整个 run 在一次运行里做完：代码里 run 到 15 分钟就开始收尾
-  # （ContextPolicy.max_run_seconds）。超过了会从存档继续，但没做完的那次模型调用要重做、重新付费。
+  # （ContextPolicy.max_run_seconds）。超过了会从存档继续，但没做完的那次模型调用不会重做（不重复付费），这个 run 记为失败。
   # One invocation may take 30 minutes (the AWS maximum), so that a whole run fits in one: the code starts to
   # wrap a run up after 15 (ContextPolicy.max_run_seconds). Past the limit it carries on from the last
-  # checkpoint, but the model call that was cut off is made, and paid for, again.
+  # checkpoint, but the model call that was cut off is not made again (never pay twice): the run fails.
   timeout = 1800
 
   # 每次改代码都发布一个新的编号版本；live 别名跟着指向它。暂停中的执行留在它开始时的版本上。

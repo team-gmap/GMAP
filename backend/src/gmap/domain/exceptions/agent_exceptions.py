@@ -9,8 +9,12 @@ class ModelUnavailable(Transient):
     """Timeout, rate limit, server error or no connection."""
 
 
+class StoreUnavailable(Transient):
+    """The chat store failed for the moment: a server error, a throttle, a lost connection."""
+
+
 class ModelRefused(Exception):
-    """The model vendor said no, and asking again will not help."""
+    """Do not ask again: the vendor said no, or a second try would be paid for on top."""
 
     def __init__(self, code: Failure) -> None:
         super().__init__(code.value)

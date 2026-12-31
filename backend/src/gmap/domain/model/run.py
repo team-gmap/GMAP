@@ -38,7 +38,7 @@ FAILURE_TEXT = {
     Failure.CONTEXT_TOO_LARGE: "This chat is too long to continue. Start a new chat.",
     Failure.SUPERSEDED: "Another message took over this chat, so this answer was dropped.",
     Failure.TIMED_OUT: "The answer took too long and was stopped.",
-    Failure.INTERNAL: "Something went wrong on our side.",
+    Failure.INTERNAL: "Something went wrong on our side. Send your message again.",
 }
 
 
