@@ -4,7 +4,7 @@ English | [中文](README-zh.md)
 
 A user chats with the agent. Each message opens a **run**; the agent works in the background and writes its answer into the chat. The overall design is in the [architecture document](../architecture/personal-agent-architecture-zh.md) (in Chinese).
 
-> **Status**: deployed to a test environment on AWS and tested there with real DeepSeek calls: chats, follow-up questions, interrupt and cancel. There are 478 offline tests, with DynamoDB and KMS simulated by moto. Not tested live yet: auto compaction and very long answers. There are no outside users, and the code here can be newer than what is deployed. This phase is the agent run: chats, history, auto compaction, user memory, interrupt, and tool calls (the first tool looks up the time; see "[How the tool loop runs](#how-the-tool-loop-runs)").
+> **Status**: deployed to a test environment on AWS and tested there with real DeepSeek calls: chats, follow-up questions, tool calls, interrupt and cancel. There are 478 offline tests, with DynamoDB and KMS simulated by moto. Not tested live yet: auto compaction, very long answers, and wrapping up at the limit on turns or time. There are no outside users, and the code here can be newer than what is deployed. This phase is the agent run: chats, history, auto compaction, user memory, interrupt, and tool calls (the first tool looks up the time; see "[How the tool loop runs](#how-the-tool-loop-runs)").
 
 ## What the agent does
 
