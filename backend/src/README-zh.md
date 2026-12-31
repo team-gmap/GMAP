@@ -146,7 +146,7 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
 
 ### 给 agent 加一个工具
 
-工具现在还没打开，原因和循环怎么跑见 [backend/README-zh.md](../README-zh.md) 的「工具循环怎么跑」。
+循环怎么跑见 [backend/README-zh.md](../README-zh.md) 的「工具循环怎么跑」。
 
 1. `domain/command_handlers/tools.py`：照 `current_time_tool` 写一个函数，返回 `Tool`。`spec` 是给模型看的名字、说明和参数（JSON Schema）；`run` 收到参数，返回一段文字。
 2. **参数是模型写的，不可信**：每一项都自己检查。用户是谁只从 run 里取，绝不从参数里取。

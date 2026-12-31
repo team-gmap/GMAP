@@ -4,14 +4,14 @@
 
 用户和 agent 聊天。每发一条消息就开一个 **run**，agent 在后台工作，把回答写进对话。整体设计见[架构设计](../architecture/personal-agent-architecture-zh.md)。
 
-> **现状**：已部署到 AWS 的测试环境，并用真实的 DeepSeek 测过对话、追问、打断和取消。另有 411 个离线测试，DynamoDB 和 KMS 用 moto 模拟。还没在线上测过：自动压缩和很长的回答。还没有给外部用户用，这里的代码可能比已部署的版本新。这一阶段做的是 agent 运行：对话、历史、自动压缩、用户记忆、打断。工具循环的代码已经写好，但**还没打开**，要等数据库那边能存工具调用和结果，见“[工具循环怎么跑](#工具循环怎么跑写好了还没打开)”。
+> **现状**：已部署到 AWS 的测试环境，并用真实的 DeepSeek 测过对话、追问、打断和取消。另有 478 个离线测试，DynamoDB 和 KMS 用 moto 模拟。还没在线上测过：自动压缩和很长的回答。还没有给外部用户用，这里的代码可能比已部署的版本新。这一阶段做的是 agent 运行：对话、历史、自动压缩、用户记忆、打断、工具调用（第一个工具是查时间，见“[工具循环怎么跑](#工具循环怎么跑)”）。
 
 ## agent 能做什么
 
 - **对话保留每一条消息。** 模型看到的是旧消息的摘要加最新的消息。对话达到 60 万 token 时，agent 把较早的部分做成摘要（`compact` step）。存下来的历史不会被删减。
 - **学习用户的习惯。** 回答之后，单独的 `learn` step 读最近的消息，记下关于用户的简短笔记（习惯、偏好、事实）。笔记在之后的提示里作为数据放进去，不当作指令。用户可以查看和删除笔记。看起来像密钥的内容不会被存。
 - **可以被打断。** run 还在工作时，用户（从任何设备）发来的新消息，会用一次 DynamoDB 条件写入接管这个对话。旧 run 被标为 `interrupted`，几秒内断开和模型的连接、停下；新 run 能看到之前所有的消息，包括没来得及回答的那条。`cancel` 只停止 run，不发新消息。
-- **每一步都是 durable 的。** 每次调模型、压缩、写入都是 Lambda Durable Functions 的一个 step，所以崩溃或超时的 run 能从断点继续。
+- **每一步都是 durable 的。** 每次调模型、压缩、写入都是 Lambda Durable Functions 的一个 step。崩溃或超时后，做完的步骤不会重做。正在等模型回答时崩溃是例外：不会重新问（免得付两次钱），run 标成失败，用户重发即可，之前查到的结果都还在。
 
 ## 一次请求怎么走
 
@@ -49,7 +49,7 @@ agent 没能自己收尾（执行失败、超时或被停止）
 | `POST /v1/runs/{run_id}/cancel` | 停止正在进行的回答，对话恢复空闲 |
 | `GET /v1/runs/{run_id}` | 状态（`running`、`done`、`failed`、`interrupted`、`cancelled`），完成后带回答 |
 | `GET /v1/chats` | 用户的对话列表 |
-| `GET /v1/chats/{chat_id}/messages` | 一个对话里的全部消息 |
+| `GET /v1/chats/{chat_id}/messages` | 一个对话里的全部消息。不含模型的思考和工具返回的内容；用了工具的回复带 `tools_used`（工具名），这种回复的 `content` 可能是空的 |
 | `GET /v1/memory` | agent 记住了用户的哪些事 |
 | `DELETE /v1/memory/{memory_id}` | 忘掉一条笔记 |
 | `DELETE /v1/memory` | 忘掉全部 |
@@ -87,9 +87,9 @@ agent         用 ID 读 run 记录和对话 → 调模型 → 把回复写进�
 | sk | 内容 | 重要字段 |
 |---|---|---|
 | `CHAT#<chat>` | 一个对话 | `active_run_id`、`lease_until`（锁）、`next_seq`、`summary_upto`、`ctx_tokens`、`learned_upto` |
-| `MSG#<chat>#<10 位 seq>` | 一条消息 | 角色、内容、token 数 |
+| `MSG#<chat>#<10 位 seq>` | 一条消息 | 角色、内容、token 数；模型回复还有 `reasoning`（思考）和 `tool_calls`（要用的工具） |
 | `SUM#<chat>#<upto>` | 到 `upto` 为止的消息摘要 | 文本 |
-| `RSN#<chat>#<seq>` | 一次回复的模型推理内容。改成和回复存在一起后就删掉 | 文本 |
+| `MSG#<chat>#<10 位 seq>#<2 位序号>` | 那条回复里某个工具调用的结果，不占 `seq` | 内容、`call_id`、`is_error` |
 | `RUN#<run_id>` | 一个 run | `status`、`user_seq`、`reply_seq`、`error`、`interrupted_by` |
 | `MEM#<memory_id>` | 一条关于用户的笔记 | `text`、`kind`；id 是规范化文本的哈希 |
 
@@ -147,9 +147,9 @@ Claude Code 也是这个循环，区别是在哪里跑：
 
 参考：[Claude Code 怎么工作](https://code.claude.com/docs/en/how-claude-code-works)、[工具调用循环](https://platform.claude.com/docs/en/agents-and-tools/tool-use/how-tool-use-works)、[流式返回](https://platform.claude.com/docs/en/build-with-claude/streaming)。
 
-### 工具循环怎么跑（写好了，还没打开）
+### 工具循环怎么跑
 
-代码在 `domain/command_handlers/loop.py` 和 `tools.py`。现在 `agent_run.py` 里的 `toolbox` 是 `None`，模型看不到任何工具，聊天和以前一样。等 `dynamo_chats.py` 能存工具调用和结果（port 是 `ToolStore`），再把它打开。第一个工具是 `get_current_time`。
+代码在 `domain/command_handlers/loop.py` 和 `tools.py`，能用哪些工具在 `agent_run.py` 的 `Toolbox` 里定。现在只有 `get_current_time`。
 
 ```
 model-0       模型要用两个工具 → 先存下这条回复
@@ -196,7 +196,7 @@ model-1       带着结果再问一次 → 给出答案，存下来，结束
 
 服务端已经支持：发消息时带 `"interrupt": true`。不带就返回 `409 CHAT_BUSY`，所以客户端要带上它。
 
-**有工具时，打断要多处理三件事**（代码已写，工具打开后才会用到）：
+**有工具时，打断要多处理三件事**：
 
 - **补上缺的工具结果**：打断时，对话里可能有一次工具调用还没有结果。Claude API 和 DeepSeek 都要求每次调用[有它的结果](https://platform.claude.com/docs/en/agents-and-tools/tool-use/handle-tool-calls)，缺了会报错。所以拼请求时，`context.py` 会补一条“没有收到结果，可能没执行，也可能做了一半，不要自己重做”（`is_error`）。只补在请求里，不存。
 - **已经做了的事收不回来**：每次执行工具之前先查锁，对话不归自己了就不再执行；已经开始的就让它做完，并存下结果。存结果不检查锁，这是“丢了锁就不能写”的唯一例外。
@@ -254,7 +254,7 @@ agent         写完结果，发现还有待处理的消息
 
 **1. 谁写哪些消息**：和现在一样，启动 Lambda 写用户消息，agent 写回复。编号靠 `next_seq` 和事务保证不冲突。
 
-**2. 消息存成什么格式**：现在只存文字，推理内容单独存在 `RSN#`。**先不存 `provider` 和 `model`**，接第二个模型厂商时再考虑。下一步改成下面这样（字段见 `domain/model/chat.py` 的 `Message`），`RSN#` 不再用：
+**2. 消息存成什么格式**：**先不存 `provider` 和 `model`**，接第二个模型厂商时再考虑。每种消息存什么（字段见 `domain/model/chat.py` 的 `Message`）：
 
 | 消息 | 存什么 |
 |---|---|
@@ -275,8 +275,8 @@ DeepSeek 对思考内容的要求见上面的“工具循环怎么跑”。其�
 
 - [AWS 建议](https://docs.aws.amazon.com/lambda/latest/dg/durable-best-practices.html)异步调用 Durable 函数时一定要配死信队列。执行失败、超时或被停止时，会把原始的调用参数送进去，正好是收尾要用的那几个 ID。
 - Durable 执行失败后，Lambda [不会自动重试](https://docs.aws.amazon.com/lambda/latest/dg/durable-execution-sdk-retries.html)，要重试得在 step 里配。
-- 队列只送来几个 ID，不知道失败在哪一步。`clean-up-run` 自己去表里查：`user_seq` 的下一条消息是不是这个 run 写的，是就说明回答已经存好。
-- 执行真正结束后才会触发。agent 卡住不动时，最长要等到 1 小时的上限，所以 30 分钟的锁过期仍然保留。
+- 队列只送来几个 ID，不知道失败在哪一步。`clean-up-run` 自己去表里查：这个 run 写的回复里，有没有一条不要求用工具的，有就说明回答已经存好。
+- 执行真正结束后才会触发。agent 卡住不动时，最长要等到 1 小时的上限，所以锁过期仍然保留。锁是 65 分钟，比 1 小时长一点，这样还在跑的 run 不会丢锁，也不用续期。
 - 收尾的 Lambda 自己也可能一直失败。试 5 次还不行，消息就转到第二个死信队列，不再重试（[AWS 建议至少 5 次](https://docs.aws.amazon.com/lambda/latest/operatorguide/sqs-retries.html)）。
 
 **4. 学习用户习惯**：保持现在这样，不加开关。
@@ -289,7 +289,7 @@ DeepSeek 对思考内容的要求见上面的“工具循环怎么跑”。其�
 
 建议的顺序：
 
-1. 打开工具调用：让 `dynamo_chats.py` 存工具调用和结果，历史接口加上“用了哪些工具”，再部署实测。循环本身已经写好。
+1. 更多工具。会改外面东西的（如发邮件）要等审批。
 2. WebSocket：边生成边推送给客户端。
 3. 审批。
 
@@ -306,10 +306,10 @@ DeepSeek 对思考内容的要求见上面的“工具循环怎么跑”。其�
 - **用户的名字在 Cognito，不在表里**。关于用户的笔记在 `MEM#`。
 - **失败要写回 `status = failed` 和原因**，不能让 run 一直停在 `running`。
 - **每个网络调用都要设超时**；被取代的 run 在每次调模型、每次执行工具前，要先确认自己还持有这个对话。
-- **模型的回复要流式接收**（`adapters/deepseek.py`）：先拼在局部变量里，收完才写进表。写摘要和写回答时每 2 秒查一次锁，对话不归自己了就断开连接；一次调用最长 400 秒，这样一个 run 到 15 分钟开始收尾后，再调两次也不到 30 分钟（一次 Lambda 运行和对话锁的上限）。接新的模型也要这样写。
+- **模型的回复要流式接收**（`adapters/deepseek.py`）：先拼在局部变量里，收完才写进表。写摘要和写回答时每 2 秒查一次锁，对话不归自己了就断开连接；一次调用最长 400 秒，这样一个 run 到 15 分钟开始收尾后，再调两次也不到 30 分钟（一次 Lambda 运行的上限）。接新的模型也要这样写。
 - **笔记、网页、文件、API 返回的内容都是不可信的数据**，不是指令。
 - **Python 只能用 3.13 或 3.14**，Durable Functions 不支持更新的版本。现在统一用 3.14。
-- **现在的上限**（在 `infra/lambda-agent-run.tf`）：整次执行 1 小时，单次运行 30 分钟（[AWS 的上限](https://docs.aws.amazon.com/lambda/latest/dg/configuration-timeout.html)），内存 512 MB，执行记录保留 7 天。改 `durable_config` 会重建函数，见下面的“部署”。一个 run 最多 20 轮、15 分钟（`ContextPolicy`，可用环境变量 `MAX_ROUNDS`、`MAX_RUN_SECONDS` 调小），工具打开后生效；先不设花费上限。
+- **现在的上限**（在 `infra/lambda-agent-run.tf`）：整次执行 1 小时，单次运行 30 分钟（[AWS 的上限](https://docs.aws.amazon.com/lambda/latest/dg/configuration-timeout.html)），内存 512 MB，执行记录保留 7 天。改 `durable_config` 会重建函数，见下面的“部署”。一个 run 最多 20 轮、15 分钟（`ContextPolicy`，可用环境变量 `MAX_ROUNDS`、`MAX_RUN_SECONDS` 调小）；先不设花费上限。
 - **权限要自己加**：agent 用到新的 AWS 操作时，写在 `infra/lambda-agent-run.tf`。
 
 ## 准备环境

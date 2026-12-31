@@ -288,7 +288,7 @@ DynamoDB 用单表设计，分区键带上用户；对话、run 和笔记还要�
 | BYOK key（KMS 加密） | `USER#<sub>` | `KEY#<provider>` |
 | 已连接的服务（OAuth token，KMS 加密） | `USER#<sub>` | `CONN#<service>` |
 | 对话 | `USER#<sub>#SPACE#<space>` | `CHAT#<chat_id>` |
-| 消息（摘要 `SUM#`、推理内容 `RSN#` 同理） | `USER#<sub>#SPACE#<space>` | `MSG#<chat_id>#<seq>` |
+| 消息（摘要 `SUM#` 同理；工具结果在后面再加 `#<序号>`） | `USER#<sub>#SPACE#<space>` | `MSG#<chat_id>#<seq>` |
 | 任务执行 run | `USER#<sub>#SPACE#<space>` | `RUN#<run_id>` |
 | 关于用户的笔记（长期记忆） | `USER#<sub>#SPACE#<space>` | `MEM#<memory_id>` |
 | 定时任务 | `USER#<sub>` | `SCHED#<schedule_id>` |

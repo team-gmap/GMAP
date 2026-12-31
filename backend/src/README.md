@@ -146,7 +146,7 @@ The other rules are under "Rules for the agent code" in [backend/README.md](../R
 
 ### Give the agent a new tool
 
-Tools are not switched on yet. Why, and how the loop runs, is under "How the tool loop runs" in [backend/README.md](../README.md).
+How the loop runs is under "How the tool loop runs" in [backend/README.md](../README.md).
 
 1. `domain/command_handlers/tools.py`: write a function that returns a `Tool`, following `current_time_tool`. `spec` is what the model sees: the name, the description and the arguments (JSON Schema). `run` gets the arguments and returns text.
 2. **The model wrote the arguments, so do not trust them**: check each one. Who the user is comes only from the run, never from an argument.
