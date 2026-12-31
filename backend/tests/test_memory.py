@@ -131,6 +131,47 @@ def test_ids_the_model_made_up_are_ignored():
     assert learned["update"] == [] and learned["forget"] == []
 
 
+@pytest.mark.parametrize("bad_id", [["m-1"], {"id": "m-1"}], ids=["list", "object"])
+def test_a_forget_id_that_is_not_text_is_dropped_and_the_rest_is_kept(bad_id):
+    learned = parse_learned(
+        reply(add=[{"kind": "fact", "text": "Likes tea"}], forget=[bad_id, "m-2"]),
+        [known("m-1"), known("m-2")],
+    )
+    assert learned["forget"] == ["m-2"]
+    assert learned["add"] == [{"kind": "fact", "text": "Likes tea"}]
+
+
+@pytest.mark.parametrize("bad_id", [["m-1"], {"id": "m-1"}], ids=["list", "object"])
+def test_an_update_id_that_is_not_text_is_dropped_and_the_rest_is_kept(bad_id):
+    learned = parse_learned(
+        reply(
+            add=[{"kind": "fact", "text": "Likes tea"}],
+            update=[{"id": bad_id, "text": "x"}, {"id": "m-2", "text": "Lives in Perth"}],
+        ),
+        [known("m-1"), known("m-2")],
+    )
+    assert learned["update"] == [{"memory_id": "m-2", "text": "Lives in Perth"}]
+    assert learned["add"] == [{"kind": "fact", "text": "Likes tea"}]
+
+
+def test_notes_holding_half_an_emoji_are_dropped_and_the_rest_is_kept():
+    half = "Likes \ud83d"  # half of a surrogate pair: it cannot be encoded, so not stored or sent
+    learned = parse_learned(
+        reply(
+            add=[{"kind": "fact", "text": half}, {"kind": "fact", "text": "Likes tea"}],
+            update=[{"id": "m-1", "text": half}, {"id": "m-2", "text": "Lives in Perth"}],
+        ),
+        [known("m-1"), known("m-2")],
+    )
+    assert learned["add"] == [{"kind": "fact", "text": "Likes tea"}]
+    assert learned["update"] == [{"memory_id": "m-2", "text": "Lives in Perth"}]
+
+
+def test_a_whole_emoji_is_kept():
+    learned = parse_learned(reply(add=[{"kind": "fact", "text": "Likes \U0001f375"}]), [])
+    assert learned["add"] == [{"kind": "fact", "text": "Likes \U0001f375"}]
+
+
 def test_secrets_empty_and_overlong_notes_are_dropped():
     learned = parse_learned(
         reply(

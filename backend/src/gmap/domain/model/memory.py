@@ -139,6 +139,10 @@ def _clean(value: object) -> str | None:
     text = " ".join(value.split())
     if not text or len(text) > MAX_MEMORY_CHARS or looks_secret(text):
         return None
+    try:
+        text.encode()  # fails on half an emoji, which can be neither stored nor sent to the model
+    except UnicodeEncodeError:
+        return None
     return text
 
 
@@ -157,12 +161,18 @@ def parse_learned(answer: str, known: Sequence[Memory]) -> Learned:
 
     raw_forget = data.get("forget")
     for memory_id in raw_forget if isinstance(raw_forget, list) else []:
-        if memory_id in ids and memory_id not in learned["forget"]:
+        # The type first: a list or an object cannot even be looked up in a set.
+        if isinstance(memory_id, str) and memory_id in ids and memory_id not in learned["forget"]:
             learned["forget"].append(memory_id)
     for item in _items(data, "update"):
         text = _clean(item.get("text"))
         memory_id = item.get("id")
-        if text and memory_id in ids and memory_id not in learned["forget"]:
+        if (
+            text
+            and isinstance(memory_id, str)
+            and memory_id in ids
+            and memory_id not in learned["forget"]
+        ):
             learned["update"].append(MemoryUpdate(memory_id=memory_id, text=text))
 
     room = MAX_MEMORIES - (len(known) - len(learned["forget"]))
