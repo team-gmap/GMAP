@@ -4,7 +4,7 @@ from typing import NotRequired, TypedDict
 from gmap.domain.model.tool import ToolCall
 
 # One run = one durable execution = one answer to one user message.
-RUN_LEASE_SECONDS = 30 * 60  # a run that goes quiet this long loses its hold on the chat
+RUN_LEASE_SECONDS = 65 * 60  # a run that goes quiet this long loses its hold on the chat
 PERSONAL_SPACE = "personal"  # the one workspace an Individual user has
 
 
