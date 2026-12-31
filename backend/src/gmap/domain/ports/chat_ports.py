@@ -7,7 +7,10 @@ from gmap.domain.model.tool import ToolResult
 
 
 class ChatStore(Protocol):
-    """Everything a run reads and writes. Every call is scoped to the run's owner and chat."""
+    """Everything a run reads and writes. Every call is scoped to the run's owner and chat.
+    Any of them may raise StoreUnavailable: the store failed for the moment.
+    The three that save what a model wrote (save_summary, commit_reply, apply_learned) wait
+    out such a failure themselves: the caller will not ask the model again."""
 
     def load_run(self, user_id: str, space_id: str, run_id: str) -> Run:
         """Raises LookupError if the owner has no such run."""
@@ -68,7 +71,8 @@ class ToolStore(Protocol):
 
 class ChatApi(Protocol):
     """What the request handlers need: start a turn, read history. Every call is scoped to the
-    owner's id, which the handler takes from the verified token and from nowhere else."""
+    owner's id, which the handler takes from the verified token and from nowhere else.
+    Any of them may raise StoreUnavailable: the store failed for the moment."""
 
     def create_chat(self, user_id: str, space_id: str) -> Chat: ...
 

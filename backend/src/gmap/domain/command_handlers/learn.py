@@ -12,7 +12,11 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
-from gmap.domain.exceptions.agent_exceptions import ModelRefused, StepFailed
+from gmap.domain.exceptions.agent_exceptions import (
+    ModelRefused,
+    StepFailed,
+    StoreUnavailable,
+)
 from gmap.domain.model.context import ContextPolicy
 from gmap.domain.model.memory import learn_request, parse_learned, wants_to_remember
 from gmap.domain.model.run import Outcome, Run
@@ -45,7 +49,7 @@ def learn(
         if not plan["learn"]:
             return None
         return steps.run(
-            "learn", lambda: _learn(run, chats, model, policy, reply_seq, plan["today"]), retry=True
+            "learn", lambda: _learn(run, chats, model, policy, reply_seq, plan["today"]), paid=True
         )
     except StepFailed:
         return {"ok": False}
@@ -90,7 +94,10 @@ def _learn(
     # An answer cut short or empty reads as "nothing new" and still moves the mark: asking
     # again about the same messages would only cost the same money for the same result.
     learned = parse_learned(reply["text"], known)
-    chats.apply_learned(run, learned, reply_seq)
+    try:
+        chats.apply_learned(run, learned, reply_seq)
+    except StoreUnavailable:  # not raised: the retried step would pay for the same notes again
+        return {"ok": False}
     return {
         "ok": True,
         "added": len(learned["add"]),

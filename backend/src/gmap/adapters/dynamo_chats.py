@@ -22,13 +22,17 @@ all change together or not at all. From then on every write the old run attempts
 its own fence, wherever it has got to, so interrupting is safe while the old run is writing.
 """
 
-from collections.abc import Callable, Mapping
+import inspect
+import random
+import time
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import Any
 
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, ConnectionError, HTTPClientError
 
-from gmap.domain.exceptions.agent_exceptions import Superseded
+from gmap.domain.exceptions.agent_exceptions import StoreUnavailable, Superseded
 from gmap.domain.exceptions.chat_exceptions import ChatBusy, ChatNotFound
 from gmap.domain.model.chat import Chat, Message, MessagePage, NewReply, RunStatus, Summary
 from gmap.domain.model.context import message_tokens
@@ -39,6 +43,23 @@ from gmap.domain.model.run import RUN_LEASE_SECONDS, Failure, Outcome, Run, Work
 DEFAULT_TITLE = "New chat"
 TITLE_CHARS = 60
 TAKE_OVER_TRIES = 3  # an interrupt that keeps losing a race to other writers gives up
+# Why DynamoDB may refuse a transaction although its conditions hold: trying again can work.
+PASSING_REASONS = {"TransactionConflict", "ThrottlingError", "ProvisionedThroughputExceeded"}
+# Errors of a single read or write that may well be gone a moment later.
+PASSING_ERRORS = {
+    "InternalServerError",
+    "ServiceUnavailable",
+    "ThrottlingException",
+    "ProvisionedThroughputExceededException",
+    "RequestLimitExceeded",
+    "TransactionConflictException",  # a plain write met a transaction on the same item
+    "TransactionInProgressException",
+}
+TRANSACT_TRIES = 3
+TRANSACT_WAIT_SECONDS = 0.05  # doubled after each try; short, as API calls have 15 seconds
+SHORT_WAITS = (0.05, 0.1)  # seconds between tries of a plain write an API call waits for
+# About 25 seconds, for saving what the model was paid to write: it is not asked twice.
+SAVE_WAITS = (0.5, 1, 2, 4, 8, 8)
 MAX_PAGES = 20  # a page is at most 1 MB: far more than a chat can hold after compaction
 SEQ_DIGITS = 10
 LAST_SEQ = "9" * SEQ_DIGITS
@@ -94,6 +115,39 @@ class _Cancelled(Exception):
     """A transaction was refused because one of its conditions did not hold."""
 
 
+@contextmanager
+def _passing_errors() -> Iterator[None]:
+    """Say which failures are worth a retry: the caller's step only retries those."""
+    try:
+        yield
+    except ClientError as error:
+        if error.response["Error"]["Code"] not in PASSING_ERRORS:
+            raise
+        raise StoreUnavailable(error.response["Error"]["Code"]) from None
+    except (ConnectionError, HTTPClientError) as error:  # no connection, or no reply in time
+        raise StoreUnavailable(type(error).__name__) from None
+
+
+def _retrying[T](call: Callable[[], T], waits: tuple[float, ...]) -> T:
+    """Call again after each wait for as long as the failure is one that may pass."""
+    for wait in waits:
+        try:
+            with _passing_errors():
+                return call()
+        except StoreUnavailable:
+            time.sleep(wait)
+    with _passing_errors():
+        return call()
+
+
+def _translated[T](cls: type[T]) -> type[T]:
+    """Give every public method the same translation, so that a new one cannot miss it."""
+    for name, method in list(vars(cls).items()):
+        if not name.startswith("_") and inspect.isfunction(method):
+            setattr(cls, name, _passing_errors()(method))
+    return cls
+
+
 def _chat_from(item: Mapping[str, Any]) -> Chat:
     chat = Chat(
         chat_id=item["chat_id"],
@@ -126,7 +180,10 @@ def _message_from(item: Mapping[str, Any]) -> Message:
     return message
 
 
+@_translated
 class DynamoChatStore:
+    """Every public method raises StoreUnavailable for a failure that may pass."""
+
     def __init__(self, table: Any, clock: Callable[[], datetime] = _utc_now) -> None:
         self._table = table
         self._client = table.meta.client  # the same client accepts plain Python values
@@ -139,12 +196,21 @@ class DynamoChatStore:
         return self._table.get_item(Key={"pk": pk, "sk": sk}, ConsistentRead=True).get("Item")
 
     def _transact(self, items: list[dict[str, Any]]) -> None:
-        try:
-            self._client.transact_write_items(TransactItems=items)
-        except ClientError as error:
-            if error.response["Error"]["Code"] == "TransactionCanceledException":
-                raise _Cancelled from None
-            raise
+        for attempt in range(TRANSACT_TRIES):
+            try:
+                self._client.transact_write_items(TransactItems=items)
+                return
+            except ClientError as error:
+                if error.response["Error"]["Code"] != "TransactionCanceledException":
+                    raise
+                reasons = {r.get("Code") for r in error.response.get("CancellationReasons", [])}
+                if "ConditionalCheckFailed" in reasons:
+                    raise _Cancelled from None
+                if not reasons & PASSING_REASONS:
+                    raise  # not _Cancelled: no condition failed, so the chat may well still be ours
+                if attempt == TRANSACT_TRIES - 1:
+                    raise StoreUnavailable("the transaction kept being refused") from None
+            time.sleep(random.uniform(0.5, 1.0) * TRANSACT_WAIT_SECONDS * 2**attempt)
 
     def _query(self, pk: str, low: str, high: str, *, limit: int | None = None) -> list[Any]:
         """Items with low <= sk <= high, in key order, following pages up to MAX_PAGES."""
@@ -234,47 +300,46 @@ class DynamoChatStore:
         owner = owner_key(run["user_id"], run["space_id"])
         now = self._clock()
         names = {"#a": "active_run_id", "#su": "summary_upto"}
+        items: list[dict[str, Any]] = [
+            {
+                "Put": {
+                    "TableName": self._name,
+                    "Item": {
+                        "pk": owner,
+                        "sk": summary_sk(run["chat_id"], summary["upto"]),
+                        "upto": summary["upto"],
+                        "text": summary["text"],
+                        "tokens": summary["tokens"],
+                        "run_id": run["run_id"],
+                        "created_at": _iso(now),
+                    },
+                    **NOT_EXISTS,
+                }
+            },
+            {
+                "Update": {
+                    "TableName": self._name,
+                    "Key": {"pk": owner, "sk": chat_sk(run["chat_id"])},
+                    "UpdateExpression": "SET #su = :upto, #ct = :ctx, #cm = :n, #ua = :now",
+                    "ConditionExpression": "#a = :run AND #su < :upto",
+                    "ExpressionAttributeNames": {
+                        **names,
+                        "#ct": "ctx_tokens",
+                        "#cm": "ctx_messages",
+                        "#ua": "updated_at",
+                    },
+                    "ExpressionAttributeValues": {
+                        ":upto": summary["upto"],
+                        ":ctx": ctx_tokens,
+                        ":n": ctx_messages,
+                        ":now": _iso(now),
+                        ":run": run["run_id"],
+                    },
+                }
+            },
+        ]
         try:
-            self._transact(
-                [
-                    {
-                        "Put": {
-                            "TableName": self._name,
-                            "Item": {
-                                "pk": owner,
-                                "sk": summary_sk(run["chat_id"], summary["upto"]),
-                                "upto": summary["upto"],
-                                "text": summary["text"],
-                                "tokens": summary["tokens"],
-                                "run_id": run["run_id"],
-                                "created_at": _iso(now),
-                            },
-                            **NOT_EXISTS,
-                        }
-                    },
-                    {
-                        "Update": {
-                            "TableName": self._name,
-                            "Key": {"pk": owner, "sk": chat_sk(run["chat_id"])},
-                            "UpdateExpression": "SET #su = :upto, #ct = :ctx, #cm = :n, #ua = :now",
-                            "ConditionExpression": "#a = :run AND #su < :upto",
-                            "ExpressionAttributeNames": {
-                                **names,
-                                "#ct": "ctx_tokens",
-                                "#cm": "ctx_messages",
-                                "#ua": "updated_at",
-                            },
-                            "ExpressionAttributeValues": {
-                                ":upto": summary["upto"],
-                                ":ctx": ctx_tokens,
-                                ":n": ctx_messages,
-                                ":now": _iso(now),
-                                ":run": run["run_id"],
-                            },
-                        }
-                    },
-                ]
-            )
+            _retrying(lambda: self._transact(items), SAVE_WAITS)
         except _Cancelled:
             chat = self._chat_item(run)
             if not chat or chat.get("active_run_id") != run["run_id"]:
@@ -345,10 +410,11 @@ class DynamoChatStore:
                 }
             }
         )
-        try:
-            self._transact(items)
+        try:  # the answer is paid for and only held here: wait much longer than for other writes
+            _retrying(lambda: self._transact(items), SAVE_WAITS)
         except _Cancelled:
-            existing = self._get(owner, message_sk(run["chat_id"], seq))
+            key = message_sk(run["chat_id"], seq)
+            existing = _retrying(lambda: self._get(owner, key), SAVE_WAITS)
             if existing and existing["run_id"] == run["run_id"]:
                 return _message_from(existing)  # an earlier try of this same step saved it
             raise Superseded from None
@@ -413,6 +479,9 @@ class DynamoChatStore:
         return self._memories(owner_key(run["user_id"], run["space_id"]))
 
     def apply_learned(self, run: Run, learned: Learned, upto: int) -> None:
+        _retrying(lambda: self._write_learned(run, learned, upto), SAVE_WAITS)
+
+    def _write_learned(self, run: Run, learned: Learned, upto: int) -> None:
         """Every write here is safe to repeat, so a step that runs twice does no harm. Notes are
         written one by one: the same note arriving from two chats at once is one note."""
         owner = owner_key(run["user_id"], run["space_id"])
@@ -650,8 +719,10 @@ class DynamoChatStore:
                 )
             try:
                 self._transact(items)
-            except _Cancelled:
-                continue  # somebody else wrote first: read again and decide again
+            except _Cancelled, StoreUnavailable:
+                # Somebody else wrote first, or the writes kept colliding: read again and decide
+                # again. A lost connection is not caught here: _transact does not translate it.
+                continue
             return seq, cut_off
         raise ChatBusy(chat_id)
 
@@ -706,14 +777,9 @@ class DynamoChatStore:
         except _Cancelled:
             # The chat is no longer this run's (its lease ran out), or the run just finished:
             # mark the run alone, if it is still running.
-            return self._conditional(
-                lambda: self._table.update_item(
-                    Key=stop["Update"]["Key"],
-                    UpdateExpression=stop["Update"]["UpdateExpression"],
-                    ConditionExpression=stop["Update"]["ConditionExpression"],
-                    ExpressionAttributeNames=stop["Update"]["ExpressionAttributeNames"],
-                    ExpressionAttributeValues=stop["Update"]["ExpressionAttributeValues"],
-                )
+            alone = {k: v for k, v in stop["Update"].items() if k != "TableName"}
+            return _retrying(
+                lambda: self._conditional(lambda: self._table.update_item(**alone)), SHORT_WAITS
             )
 
     # --- the notes about the user, for the user to see and delete --------------------------

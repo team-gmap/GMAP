@@ -84,6 +84,7 @@ class Fake:
         self.delay = 0.0  # before anything is sent
         self.piece_delay = 0.0  # after each piece of an answer
         self.cut_after: int | None = None  # drop the connection after this many pieces
+        self.stall_after: int | None = None  # fall silent after this many pieces
         self.hung_up = threading.Event()  # set once the client has closed the connection on us
         self.on_request: Callable[[], None] | None = None  # runs while a request is being served
         fake = self
@@ -115,7 +116,9 @@ class Fake:
                 self.end_headers()
                 try:
                     self.wfile.write(b": keep-alive\n\n")
-                    for chunk in as_chunks(payload)[: fake.cut_after]:
+                    for number, chunk in enumerate(as_chunks(payload)[: fake.cut_after]):
+                        if number == fake.stall_after:
+                            time.sleep(1.0)
                         self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
                         time.sleep(fake.piece_delay)
                     if fake.cut_after is None:
@@ -244,9 +247,24 @@ def test_busy_or_broken_servers_are_worth_another_try(deepseek, status):
     assert len(deepseek.seen) == 1  # the adapter itself does not retry: the step does
 
 
+def fails_for_good() -> ModelRefused:
+    """Ask once, expecting a failure that must not be tried again: the text was paid for."""
+    with pytest.raises(ModelRefused) as refused:
+        model().complete(MESSAGES, max_tokens=100)
+    assert refused.value.code == Failure.MODEL_UNAVAILABLE
+    assert refused.value.__context__ is None
+    return refused.value
+
+
 @pytest.mark.parametrize("finish", ["insufficient_system_resource", "aborted"])
-def test_a_server_that_stopped_mid_answer_is_worth_another_try(deepseek, finish):
+def test_a_server_that_stopped_mid_answer_is_not_asked_again(deepseek, finish):
     deepseek.answers = [(200, completion("Half an ans", finish=finish))]
+    fails_for_good()
+
+
+@pytest.mark.parametrize("finish", ["insufficient_system_resource", "aborted"])
+def test_a_server_that_stopped_before_writing_is_worth_another_try(deepseek, finish):
+    deepseek.answers = [(200, completion("", finish=finish, reasoning=None))]
     with pytest.raises(ModelUnavailable):
         model().complete(MESSAGES, max_tokens=10)
 
@@ -343,14 +361,27 @@ def test_a_model_that_wrote_nothing_in_all_that_time_is_worth_another_try(deepse
         model().complete(MESSAGES, max_tokens=100)
 
 
-def test_a_connection_lost_part_way_is_worth_another_try(deepseek):
-    deepseek.cut_after = 3
+def test_a_connection_lost_after_text_arrived_is_not_tried_again(deepseek):
+    deepseek.cut_after = 3  # part of the thinking: it is billed like the rest of the answer
+    deepseek.answers = [(200, completion(LONG))]
+    fails_for_good()
+
+
+def test_a_model_that_falls_silent_after_text_arrived_is_not_asked_again(deepseek, monkeypatch):
+    monkeypatch.setattr("gmap.adapters.deepseek.SILENCE_SECONDS", 0.2)
+    deepseek.stall_after = 3
+    deepseek.answers = [(200, completion())]
+    fails_for_good()
+
+
+def test_a_connection_lost_before_any_text_is_worth_another_try(deepseek):
+    deepseek.cut_after = 1  # only the opening piece, which carries no text
     deepseek.answers = [(200, completion(LONG))]
     with pytest.raises(ModelUnavailable):
         model().complete(MESSAGES, max_tokens=100)
 
 
-def test_a_model_that_falls_silent_part_way_is_worth_another_try(deepseek, monkeypatch):
+def test_a_model_that_falls_silent_before_writing_is_worth_another_try(deepseek, monkeypatch):
     monkeypatch.setattr("gmap.adapters.deepseek.SILENCE_SECONDS", 0.2)
     deepseek.piece_delay = 0.6
     deepseek.answers = [(200, completion())]
@@ -358,7 +389,7 @@ def test_a_model_that_falls_silent_part_way_is_worth_another_try(deepseek, monke
         model().complete(MESSAGES, max_tokens=100)
 
 
-def test_an_error_part_way_is_worth_another_try_and_is_not_carried_along(deepseek):
+def test_an_error_before_any_text_is_worth_another_try_and_is_not_carried_along(deepseek):
     deepseek.answers = [(200, {"error": {"message": f"broke on {KEY}", "type": "x"}})]
     with pytest.raises(ModelUnavailable) as unavailable:
         model().complete(MESSAGES, max_tokens=100)
@@ -427,3 +458,12 @@ def test_calls_results_and_thinking_go_back_in_deepseeks_words(deepseek):
         {"role": "tool", "tool_call_id": "call_a", "content": "09:30"},
         {"role": "tool", "tool_call_id": "call_b", "content": "Error: No such zone."},
     ]
+
+
+def test_a_connection_lost_after_part_of_a_tool_call_arrived_is_not_tried_again(deepseek):
+    call = {"id": "call_a", "name": "get_time", "arguments": '{"timezone": "Asia/Tokyo"}'}
+    payload = completion("", finish="tool_calls", reasoning=None)
+    payload["choices"][0]["message"]["tool_calls"] = [call]
+    deepseek.cut_after = 3  # the opening piece, the call's name and a bit of its arguments
+    deepseek.answers = [(200, payload)]
+    fails_for_good()

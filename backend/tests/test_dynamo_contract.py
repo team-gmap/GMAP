@@ -10,10 +10,11 @@ from typing import Any
 
 import boto3
 import pytest
+from botocore.exceptions import ClientError, ReadTimeoutError
 from moto import mock_aws
 
 from gmap.adapters.dynamo_chats import DynamoChatStore, message_sk, owner_key
-from gmap.domain.exceptions.agent_exceptions import Superseded
+from gmap.domain.exceptions.agent_exceptions import StoreUnavailable, Superseded
 from gmap.domain.exceptions.chat_exceptions import ChatBusy, ChatNotFound
 from gmap.domain.model.chat import NewReply, Summary
 from gmap.domain.model.memory import Learned, memory_id_for
@@ -694,3 +695,259 @@ def test_forgetting_everything_removes_only_the_owners_notes(world):
 
     assert store.list_memories(ALICE, SPACE) == []
     assert len(store.list_memories(BOB, SPACE)) == 1
+
+
+# --- writes that collide -----------------------------------------------------------------
+
+
+def cancelled_by(*codes: str) -> ClientError:
+    """A refused transaction as DynamoDB reports it: one reason per item."""
+    return ClientError(
+        {
+            "Error": {"Code": "TransactionCanceledException", "Message": "cancelled"},
+            "CancellationReasons": [{"Code": code} for code in codes],
+        },
+        "TransactWriteItems",
+    )
+
+
+def fail_transactions(monkeypatch, store, error: ClientError, times: int) -> list:
+    """The next `times` transactions raise `error`. Returns a list that grows with every try."""
+    real = store._client.transact_write_items
+    tries: list = []
+
+    def flaky(**kwargs: Any) -> Any:
+        tries.append(1)
+        if len(tries) <= times:
+            raise error
+        return real(**kwargs)
+
+    monkeypatch.setattr(store._client, "transact_write_items", flaky)
+    return tries
+
+
+def test_an_answer_whose_save_collided_is_saved_on_the_next_try(world, monkeypatch):
+    store, _, _ = world
+    _, _, run = begin(store)
+    fail_transactions(monkeypatch, store, cancelled_by("None", "TransactionConflict"), 1)
+    assert store.commit_reply(run, 2, reply("kept"))["content"] == "kept"
+
+
+@pytest.mark.parametrize("code", ["ThrottlingError", "ProvisionedThroughputExceeded"])
+def test_a_throttled_transaction_is_tried_again(world, monkeypatch, code):
+    store, _, _ = world
+    _, _, run = begin(store)
+    fail_transactions(monkeypatch, store, cancelled_by(code, "None"), 1)
+    assert store.commit_reply(run, 2, reply("kept"))["content"] == "kept"
+
+
+def test_a_transaction_refused_for_another_reason_is_not_read_as_a_lost_chat(world, monkeypatch):
+    store, _, _ = world
+    _, _, run = begin(store)
+    tries = fail_transactions(monkeypatch, store, cancelled_by("ValidationError", "None"), 9)
+    with pytest.raises(ClientError):
+        store.commit_reply(run, 2, reply())
+    assert len(tries) == 1
+
+
+def test_a_cancel_that_collides_still_frees_the_chat(world, monkeypatch):
+    store, _, _ = world
+    chat_id, _, _ = begin(store)
+    fail_transactions(monkeypatch, store, cancelled_by("None", "TransactionConflict"), 1)
+    assert store.cancel_run(ALICE, SPACE, "r-1")
+    assert store.start_turn(ALICE, SPACE, chat_id, "r-2", "next") == 2
+
+
+def test_a_failed_condition_is_not_tried_again(world, monkeypatch):
+    store, _, _ = world
+    _, _, run = begin(store)
+    tries = fail_transactions(
+        monkeypatch, store, cancelled_by("ConditionalCheckFailed", "TransactionConflict"), 9
+    )
+    with pytest.raises(Superseded):
+        store.commit_reply(run, 2, reply())
+    assert len(tries) == 1
+
+
+def refused(code: str) -> ClientError:
+    return ClientError({"Error": {"Code": code, "Message": "no"}}, "UpdateItem")
+
+
+def raising(error: Exception) -> Any:
+    def call(**kwargs: Any) -> Any:
+        raise error
+
+    return call
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        refused("InternalServerError"),
+        refused("ThrottlingException"),
+        refused("TransactionConflictException"),
+        ReadTimeoutError(endpoint_url="https://dynamodb.invalid"),
+    ],
+)
+def test_finishing_says_when_the_store_is_only_down_for_the_moment(world, monkeypatch, error):
+    store, _, table = world
+    _, _, run = begin(store)
+    monkeypatch.setattr(table, "update_item", raising(error))
+    with pytest.raises(StoreUnavailable):
+        store.finish_run(run, Outcome(status="done", compacted=False, reply_seq=2))
+
+
+def test_loading_a_run_says_when_the_store_is_only_down_for_the_moment(world, monkeypatch):
+    store, _, table = world
+    begin(store)
+    monkeypatch.setattr(table, "get_item", raising(refused("InternalServerError")))
+    with pytest.raises(StoreUnavailable):
+        store.load_run(ALICE, SPACE, "r-1")
+
+
+def test_an_error_that_will_not_pass_is_left_as_it_is(world, monkeypatch):
+    store, _, table = world
+    _, _, run = begin(store)
+    monkeypatch.setattr(table, "update_item", raising(refused("ValidationException")))
+    with pytest.raises(ClientError):
+        store.finish_run(run, Outcome(status="done", compacted=False, reply_seq=2))
+
+
+# Every method of the store, so that a new one cannot miss the translation.
+CALLS = {
+    "load_run": lambda s, run: s.load_run(ALICE, SPACE, "r-1"),
+    "load_chat": lambda s, run: s.load_chat(run),
+    "load_messages": lambda s, run: s.load_messages(run, ANY_CHAT),
+    "load_memories": lambda s, run: s.load_memories(run),
+    "list_chats": lambda s, run: s.list_chats(ALICE, SPACE, None, 5),
+    "get_run": lambda s, run: s.get_run(ALICE, SPACE, "r-1"),
+    "create_chat": lambda s, run: s.create_chat(ALICE, SPACE),
+}
+ANY_CHAT: Any = {"chat_id": "c-1", "summary_upto": 0}
+
+
+@pytest.mark.parametrize("name", CALLS)
+def test_every_store_call_says_when_the_store_is_down_for_the_moment(world, monkeypatch, name):
+    store, _, table = world
+    _, _, run = begin(store)
+    for method in ("get_item", "query", "put_item"):
+        monkeypatch.setattr(table, method, raising(refused("InternalServerError")))
+    with pytest.raises(StoreUnavailable):
+        CALLS[name](store, run)
+
+
+def test_a_save_that_keeps_colliding_is_reported_as_worth_retrying(world, monkeypatch):
+    store, _, _ = world
+    _, _, run = begin(store)
+    fail_transactions(monkeypatch, store, cancelled_by("None", "TransactionConflict"), 99)
+    monkeypatch.setattr("time.sleep", lambda seconds: None)
+    with pytest.raises(StoreUnavailable):
+        store.commit_reply(run, 2, reply())
+
+
+@pytest.mark.parametrize("start", ["start_turn", "take_over_turn"])
+def test_a_start_that_keeps_colliding_is_answered_as_busy(world, monkeypatch, start):
+    store, _, _ = world
+    chat_id = store.create_chat(ALICE, SPACE)["chat_id"]
+    fail_transactions(monkeypatch, store, cancelled_by("TransactionConflict", "None"), 99)
+    monkeypatch.setattr("time.sleep", lambda seconds: None)
+    with pytest.raises(ChatBusy):
+        getattr(store, start)(ALICE, SPACE, chat_id, "r-1", "hi")
+
+
+def test_a_cancel_whose_fallback_write_meets_a_transaction_tries_again(world, monkeypatch):
+    store, clock, table = world
+    chat_id, _, _ = begin(store)
+    clock.advance(RUN_LEASE_SECONDS + 1)
+    store.start_turn(ALICE, SPACE, chat_id, "r-2", "next")  # the chat is no longer r-1's
+    real, tries = table.update_item, []
+
+    def flaky(**kwargs: Any) -> Any:
+        tries.append(1)
+        if len(tries) == 1:
+            raise refused("TransactionConflictException")
+        return real(**kwargs)
+
+    monkeypatch.setattr(table, "update_item", flaky)
+    assert store.cancel_run(ALICE, SPACE, "r-1")
+    assert store.get_run(ALICE, SPACE, "r-1")["status"] == "cancelled"
+
+
+def test_saving_an_answer_waits_out_a_store_that_is_down_for_several_seconds(world, monkeypatch):
+    store, _, _ = world
+    _, _, run = begin(store)
+    fail_transactions(monkeypatch, store, cancelled_by("ThrottlingError", "None"), 12)
+    monkeypatch.setattr("time.sleep", lambda seconds: None)
+    assert store.commit_reply(run, 2, reply("kept"))["content"] == "kept"
+
+
+def test_saving_an_answer_gives_up_after_about_half_a_minute(world, monkeypatch):
+    store, _, _ = world
+    _, _, run = begin(store)
+    fail_transactions(monkeypatch, store, cancelled_by("ThrottlingError", "None"), 999)
+    waited: list[float] = []
+    monkeypatch.setattr("time.sleep", waited.append)
+    with pytest.raises(StoreUnavailable):
+        store.commit_reply(run, 2, reply())
+    assert 20 <= sum(waited) <= 30
+
+
+def test_saving_a_summary_waits_as_long_as_saving_an_answer(world, monkeypatch):
+    store, _, _ = world
+    _, _, run = begin(store, content="u1")
+    run = grow(store, run, 3)
+    fail_transactions(monkeypatch, store, cancelled_by("ThrottlingError", "None"), 12)
+    monkeypatch.setattr("time.sleep", lambda seconds: None)
+    store.save_summary(run, Summary(upto=6, text="the gist", tokens=20), 900, 1)
+    assert store.load_chat(run)["summary_upto"] == 6
+
+
+def test_saving_memory_notes_rides_out_a_store_that_is_down_for_a_while(world, monkeypatch):
+    store, _, table = world
+    _, _, run = begin(store)
+    real, tries = table.put_item, []
+
+    def down_five_times(**kwargs: Any) -> Any:
+        tries.append(1)
+        if len(tries) <= 5:
+            raise refused("ThrottlingException")
+        return real(**kwargs)
+
+    monkeypatch.setattr(table, "put_item", down_five_times)
+    monkeypatch.setattr("time.sleep", lambda seconds: None)
+    store.apply_learned(run, learned(add=[{"kind": "fact", "text": "Lives in Perth"}]), 2)
+    assert [note["text"] for note in store.load_memories(run)] == ["Lives in Perth"]
+
+
+def test_a_failed_read_of_the_saved_answer_is_tried_again(world, monkeypatch):
+    store, _, table = world
+    _, _, run = begin(store)
+    first = store.commit_reply(run, 2, reply("kept"))
+    real, tries = table.get_item, []
+
+    def fails_once(**kwargs: Any) -> Any:
+        tries.append(1)
+        if len(tries) == 1:
+            raise refused("InternalServerError")
+        return real(**kwargs)
+
+    monkeypatch.setattr(table, "get_item", fails_once)
+    monkeypatch.setattr("time.sleep", lambda seconds: None)
+    assert store.commit_reply(run, 2, reply("second try")) == first
+
+
+def test_an_answer_saved_although_the_reply_was_lost_counts_as_saved(world, monkeypatch):
+    store, _, _ = world
+    _, _, run = begin(store)
+    real, tries = store._client.transact_write_items, []
+
+    def saves_then_times_out(**kwargs: Any) -> Any:
+        tries.append(1)
+        result = real(**kwargs)
+        if len(tries) == 1:
+            raise ReadTimeoutError(endpoint_url="https://dynamodb.invalid")
+        return result
+
+    monkeypatch.setattr(store._client, "transact_write_items", saves_then_times_out)
+    monkeypatch.setattr("time.sleep", lambda seconds: None)
+    assert store.commit_reply(run, 2, reply("kept"))["content"] == "kept"

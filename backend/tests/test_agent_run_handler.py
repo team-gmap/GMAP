@@ -5,10 +5,19 @@ import json
 from datetime import UTC, datetime
 
 import pytest
+from aws_durable_execution_sdk_python.config import Duration, JitterStrategy, StepConfig
+from aws_durable_execution_sdk_python.retries import RetryStrategyConfig, create_retry_strategy
+from aws_durable_execution_sdk_python_testing.invoker import InProcessInvoker
 from aws_durable_execution_sdk_python_testing.runner import DurableFunctionTestRunner
 
+from gmap.adapters import durable_steps
 from gmap.domain.command_handlers.tools import Toolbox, current_time_tool
-from gmap.domain.exceptions.agent_exceptions import ModelRefused, ModelUnavailable
+from gmap.domain.exceptions.agent_exceptions import (
+    ModelRefused,
+    ModelUnavailable,
+    StoreUnavailable,
+    Transient,
+)
 from gmap.domain.model.context import ContextPolicy
 from gmap.domain.model.run import Failure
 from gmap.entrypoints.agent import agent_run
@@ -229,3 +238,206 @@ def test_a_run_that_an_interrupt_cut_off_learns_nothing(monkeypatch):
     assert json.loads(result.result or "null")["error"] == "superseded"
     assert "learn-plan" not in step_names(result)
     assert store.chat["active_run_id"] == "r-newer"  # and the newer run's hold was left alone
+
+
+def fail_once(monkeypatch, store: FakeChatStore, method: str) -> None:
+    real, calls = getattr(store, method), []
+
+    def flaky(*args):
+        calls.append(1)
+        if len(calls) == 1:
+            raise StoreUnavailable()
+        return real(*args)
+
+    monkeypatch.setattr(store, method, flaky)
+
+
+def test_a_store_that_fails_once_while_finishing_still_frees_the_chat(monkeypatch):
+    store = FakeChatStore(SMALL_CHAT)
+    model = ScriptedModel(model_reply("4"))
+    fail_once(monkeypatch, store, "finish_run")
+    result = start(monkeypatch, store, model)
+
+    assert result.status.name == "SUCCEEDED"
+    assert "active_run_id" not in store.chat
+    assert len(model.requests) == 1  # the answer is not asked for again
+
+
+def test_a_store_that_fails_once_while_loading_the_run_does_not_strand_the_chat(monkeypatch):
+    store = FakeChatStore(SMALL_CHAT)
+    fail_once(monkeypatch, store, "load_run")
+    result = start(monkeypatch, store, ScriptedModel(model_reply("4")))
+
+    assert result.status.name == "SUCCEEDED"
+    assert "active_run_id" not in store.chat
+
+
+def test_one_failed_read_before_the_model_call_does_not_fail_the_run(monkeypatch):
+    store = FakeChatStore(SMALL_CHAT)
+    fail_once(monkeypatch, store, "load_chat")
+    result = start(monkeypatch, store, ScriptedModel(model_reply("4")))
+
+    assert json.loads(result.result or "null")["status"] == "done"
+
+
+def test_a_retried_reply_does_not_take_a_newer_message_for_its_saved_answer(monkeypatch):
+    store = FakeChatStore(SMALL_CHAT)
+    real, calls = store.load_messages, []
+
+    def interrupted_while_reading(run, chat):
+        # The first read fails, and meanwhile a new message takes the slot and the chat.
+        calls.append(1)
+        if len(calls) == 1:
+            seq = run["user_seq"] + 1
+            newer = store.messages[run["user_seq"]].copy()
+            newer["seq"], newer["run_id"] = seq, "r-2"
+            store.messages[seq] = newer
+            store.chat["active_run_id"] = "r-2"
+            raise StoreUnavailable()
+        return real(run, chat)
+
+    monkeypatch.setattr(store, "load_messages", interrupted_while_reading)
+    result = start(monkeypatch, store, ScriptedModel())
+
+    assert json.loads(result.result or "null") == {"status": "failed", "error": "superseded"}
+
+
+def cannot_save(*args):
+    raise StoreUnavailable()
+
+
+def test_an_answer_that_cannot_be_saved_is_not_paid_for_again(monkeypatch):
+    store = FakeChatStore(SMALL_CHAT)
+    model = ScriptedModel(*[model_reply("4") for _ in range(3)])
+    monkeypatch.setattr(store, "commit_reply", cannot_save)
+    result = start(monkeypatch, store, model)
+
+    assert len(model.requests) == 1
+    assert json.loads(result.result or "null") == {"status": "failed", "error": "internal"}
+    assert "active_run_id" not in store.chat  # the user can write again
+
+
+def test_a_summary_that_cannot_be_saved_is_not_paid_for_again(monkeypatch):
+    store = FakeChatStore(BIG_CHAT)
+    model = ScriptedModel(*[model_reply("Sure.") for _ in range(6)])
+    monkeypatch.setattr(store, "save_summary", cannot_save)
+    result = start(monkeypatch, store, model)
+
+    summary_request = model.requests[0]
+    assert model.requests.count(summary_request) == 1
+    assert json.loads(result.result or "null")["status"] == "done"  # answered without it
+
+
+def test_memory_notes_that_cannot_be_saved_are_not_paid_for_again(monkeypatch):
+    store = FakeChatStore(REMEMBER_CHAT)
+    model = ScriptedModel(model_reply("Noted."), *[learned_answer() for _ in range(3)])
+    monkeypatch.setattr(store, "apply_learned", cannot_save)
+    result = start(monkeypatch, store, model)
+
+    assert len(model.requests) == 2  # the answer and one learning pass
+    assert json.loads(result.result or "null") == {"status": "done"}
+
+
+def test_finishing_rides_out_more_failures_than_other_steps(monkeypatch):
+    quick = create_retry_strategy(
+        RetryStrategyConfig(
+            max_attempts=6,
+            initial_delay=Duration.from_seconds(1),
+            max_delay=Duration.from_seconds(1),
+            jitter_strategy=JitterStrategy.NONE,
+            retryable_error_types=[Transient],
+        )
+    )
+    # raising=False: the waits are shortened only so that the test does not take minutes
+    monkeypatch.setattr(
+        durable_steps, "PATIENT_RETRY", StepConfig(retry_strategy=quick), raising=False
+    )
+    store = FakeChatStore(SMALL_CHAT)
+    real, calls = store.finish_run, []
+
+    def down_four_times(run, outcome):
+        calls.append(1)
+        if len(calls) <= 4:
+            raise StoreUnavailable()
+        real(run, outcome)
+
+    monkeypatch.setattr(store, "finish_run", down_four_times)
+    result = start(monkeypatch, store, ScriptedModel(model_reply("4")))
+
+    assert result.status.name == "SUCCEEDED"
+    assert "active_run_id" not in store.chat
+
+
+def test_the_patient_retry_lasts_minutes_and_then_stops():
+    strategy = durable_steps.PATIENT_RETRY.retry_strategy
+    assert strategy is not None
+    waited, attempt = 0, 1
+    while (decision := strategy(StoreUnavailable(), attempt)).should_retry:
+        waited += decision.delay.seconds
+        attempt += 1
+    assert 200 <= waited <= 600
+
+
+class Crash(BaseException):
+    """The Lambda dies here: nothing in the code gets to handle it."""
+
+
+def crash_during_model_call(monkeypatch, model: ScriptedModel, number: int) -> None:
+    real = InProcessInvoker.invoke
+
+    def invoke(*args, **kwargs):
+        try:
+            return real(*args, **kwargs)
+        except Crash:  # to the runner: a failed invocation, which the service starts again
+            raise RuntimeError("the function died") from None
+
+    monkeypatch.setattr(InProcessInvoker, "invoke", invoke)
+
+    def crash() -> None:
+        if len(model.requests) == number:
+            raise Crash
+
+    model.on_call = crash
+
+
+def test_a_crash_while_the_answer_is_written_does_not_ask_the_model_again(monkeypatch):
+    store = FakeChatStore(SMALL_CHAT)
+    model = ScriptedModel(*[model_reply("4") for _ in range(3)])
+    crash_during_model_call(monkeypatch, model, 1)
+    result = start(monkeypatch, store, model)
+
+    assert len(model.requests) == 1
+    assert json.loads(result.result or "null") == {"status": "failed", "error": "internal"}
+    assert "active_run_id" not in store.chat
+
+
+def test_a_crash_while_summarising_does_not_ask_for_the_summary_again(monkeypatch):
+    store = FakeChatStore(BIG_CHAT)
+    model = ScriptedModel(*[model_reply("Sure.") for _ in range(6)])
+    crash_during_model_call(monkeypatch, model, 1)
+    result = start(monkeypatch, store, model)
+
+    assert model.requests.count(model.requests[0]) == 1
+    assert json.loads(result.result or "null")["status"] == "done"  # answered without it
+
+
+def test_a_crash_while_learning_does_not_ask_again(monkeypatch):
+    store = FakeChatStore(REMEMBER_CHAT)
+    model = ScriptedModel(model_reply("Noted."), *[learned_answer() for _ in range(3)])
+    crash_during_model_call(monkeypatch, model, 2)
+    result = start(monkeypatch, store, model)
+
+    assert len(model.requests) == 2
+    assert json.loads(result.result or "null") == {"status": "done"}
+
+
+def test_a_crash_in_a_later_round_does_not_ask_the_model_again(monkeypatch):
+    store = FakeChatStore(SMALL_CHAT)
+    clock = current_time_tool(lambda: datetime(2026, 12, 31, 0, 30, tzinfo=UTC))
+    asks = tool_reply(("get_current_time", '{"timezone": "Asia/Tokyo"}'))
+    model = ScriptedModel(asks, *[model_reply("It is 09:30.") for _ in range(3)])
+    crash_during_model_call(monkeypatch, model, 2)
+    result = start(monkeypatch, store, model, Toolbox((clock,), store))
+
+    assert len(model.requests) == 2
+    assert json.loads(result.result or "null") == {"status": "failed", "error": "internal"}

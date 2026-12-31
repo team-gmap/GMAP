@@ -228,11 +228,19 @@ class InlineSteps:
         self.saved: dict[str, Any] = dict(saved or {})
         self.names: list[str] = []
 
-    def run(self, name: str, fn: Callable[[], Any], *, retry: bool = False) -> Any:
+    def run(
+        self,
+        name: str,
+        fn: Callable[[], Any],
+        *,
+        retry: bool = False,
+        patient: bool = False,
+        paid: bool = False,
+    ) -> Any:
         self.names.append(name)
         if name in self.saved:
             return self.saved[name]
-        attempts = 3 if retry else 1
+        attempts = 3 if retry or paid else 1
         for attempt in range(1, attempts + 1):
             try:
                 result = fn()

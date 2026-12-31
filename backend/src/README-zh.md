@@ -138,7 +138,7 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
 
 1. 在 `domain/command_handlers/` 写，用 `steps.run("<名字>", ...)` 包起来。
 2. 返回值会被存档：只返回编号、标记、数量，不返回对话内容或 key。
-3. 重做一次也安全，才写 `retry=True`。只有 `Transient` 这类错误会重试。
+3. 重做一次也安全，才写 `retry=True`。只有 `Transient` 这类错误会重试。`patient=True` 会重试几分钟，只用于重做不花钱的步骤（`finish`）。调用模型的步骤用 `paid=True`：`Transient` 错误照常重试；如果函数在步骤中途崩溃，不会重跑；保存模型结果失败时不能抛异常。
 4. 已有的 step 不改名、不换顺序。
 5. 测试：流程用假的 port（`tests/test_agent_loop.py`）；重试和存档用 SDK 的本地执行器（`tests/test_agent_run_handler.py`）。
 
