@@ -1,7 +1,7 @@
-import { fetchAuthSession, signIn } from "aws-amplify/auth";
+import { fetchAuthSession, signIn, type SignInOutput } from "aws-amplify/auth";
 
 // Amplify uses SRP unless told otherwise, and the app client does not allow SRP yet (backend/infra/cognito-users.tf).
-export async function signInWithPassword(email: string, password: string) {
+export async function signInWithPassword(email: string, password: string): Promise<SignInOutput> {
   return signIn({
     username: email,
     password,
