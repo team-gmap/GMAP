@@ -4,7 +4,7 @@
 
 一个跑在云端的个人 AI 助手：**不需要开电脑**，用户填入自己的模型 API key（BYOK），在手机或电脑上发一句话，agent 就在云端通过 MCP 等工具替你处理日常事务，比如生成 Excel、整理信息、按时汇总并推送通知。
 
-> **状态：早期开发。** 登录后和 agent 对话已经在 AWS 的测试环境跑通，用的是用户自己的 DeepSeek key。工具调用、MCP、定时任务和其他模型厂商都还没做，所以上面说的日常事务是目标，现在还做不到。见[后端 README](backend/README-zh.md)。
+> **状态：早期开发。** 登录后和 agent 对话已经在 AWS 的测试环境跑通，用的是用户自己的 DeepSeek key。有一个简单的网页可以用，目前只能在本地运行。agent 现在只有一个查时间的工具，MCP、定时任务和其他模型厂商都还没做，所以上面说的日常事务是目标，现在还做不到。见[后端 README](backend/README-zh.md) 和[前端 README](frontend/README-zh.md)。
 
 ## 为什么做这个
 
@@ -19,6 +19,7 @@
 ## 技术方向
 
 - **后端**：Python，部署在 AWS 上
+- **网页前端**：Next.js 和 TypeScript
 - **agent 循环**：Lambda Durable Functions，支持检查点和暂停，等待用户审批时不计费
 - **入口**：API Gateway（REST API 和 WebSocket API）+ Cognito 登录
 - **定时任务**：EventBridge Scheduler
@@ -31,6 +32,7 @@
 | 文档 | 内容 |
 |---|---|
 | [后端 README](backend/README-zh.md) | 环境准备、测试、部署，以及两个 Lambda 之间的约定 |
+| [前端 README](frontend/README-zh.md) | 在本地运行网页，以及代码在哪 |
 | [架构设计](architecture/personal-agent-architecture-zh.md) | 触发流程、agent 循环、工具与审批、AWS 架构、用户隔离、分阶段路线 |
 | [多智能体架构全景](architecture/multi-agent-landscape-zh.md) | Anthropic、OpenAI、Google、xAI 的多智能体方案对比，是本设计的背景资料 |
 | [AWS 架构图](architecture/aws-architecture-zh.png) | Python 版 AWS 架构（[draw.io 源文件](architecture/aws-architecture-zh.drawio)） |

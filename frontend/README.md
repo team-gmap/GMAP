@@ -1,34 +1,70 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# GMAP web frontend
 
-## Getting Started
+English | [中文](README-zh.md)
 
-First, run the development server:
+The web page for GMAP: sign in, save your model key, and chat with the agent. Built with Next.js (App Router), TypeScript and Tailwind CSS. Everything runs in the browser; the server side is the Python [backend](../backend/README.md).
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
-```
+> **Status: a first demo.** It runs locally against the test environment on AWS and is not deployed yet. The look is deliberately plain for now.
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+## Run it locally
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+You need Node.js 24, and Terraform with access to the AWS test environment (see [Setup in the backend README](../backend/README.md#setup)).
 
-## Learn More
+1. Install the packages:
 
-To learn more about Next.js, take a look at the following resources:
+   ```bash
+   cd frontend
+   npm install
+   ```
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+2. Copy `.env.example` to `.env.local` and fill in the three values. Each one comes from Terraform; run this in `backend/infra`:
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+   ```bash
+   terraform output -raw api_url
+   terraform output -raw user_pool_id
+   terraform output -raw user_pool_client_id
+   ```
 
-## Deploy on Vercel
+   `.env.local` is not committed.
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+3. Start it and open <http://localhost:3000>:
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+   ```bash
+   npm run dev
+   ```
+
+4. Sign in. Only an administrator can create accounts for now, so use the test account. Its email and password are the Terraform outputs `smoke_test_username` and `smoke_test_password`.
+
+5. Open **Settings** and save a DeepSeek API key. Without one the agent cannot answer.
+
+Before you commit, run `npm run lint` and `npm run build`. There are no automated tests yet.
+
+## What is where
+
+| Path | What it does |
+|---|---|
+| `app/layout.tsx` | The frame around every page |
+| `app/page.tsx` | `/`: the list of chats, and sign-out. Goes to `/login` when nobody is signed in |
+| `app/login/page.tsx` | `/login`: email and password |
+| `app/settings/page.tsx` | `/settings`: save the model key |
+| `app/chat/page.tsx` | `/chat` for a new chat, `/chat?id=...` for an old one |
+| `components/configure-amplify.tsx` | Tells Amplify which Cognito user pool to use |
+| `lib/auth.ts` | Sign in, and get the token |
+| `lib/api.ts` | `callApi()`: every request to the backend goes through it |
+| `lib/chat.ts` | Send a message, wait for the answer, stop it, load a chat |
+| `next.config.ts` | Forwards `/v1` to API Gateway during local development |
+
+## How it works
+
+- **Sign-in**: the page talks to Cognito through `aws-amplify`. The tokens stay in the browser's `localStorage`, and Amplify renews them.
+- **Requests**: the page calls `/v1/...` on its own address, and `next dev` forwards that to API Gateway, so the browser makes no cross-origin requests. The ID token goes into `Authorization` by itself, without `Bearer`.
+- **Answers**: sending a message returns a run ID at once. The page then asks every 2 seconds whether the run has ended, and loads the chat when it has.
+- **Stop and interrupt**: Stop ends the answer that is being written. Sending another message does too, and the agent answers the new one. An answer that was cut off is not saved.
+
+## Not built yet
+
+- Deployment. `/v1` is only forwarded by `next dev`, so the deployed site needs its own way to reach the API.
+- Sign-up and password reset pages.
+- Text that appears while the agent writes it, and formatted Markdown.
+- If you refresh while an answer is being written, the page does not show that it is still coming. Refresh again later to see it.
+- Deleting a chat, and a list of more than the newest 100.
