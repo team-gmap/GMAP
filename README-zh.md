@@ -4,7 +4,7 @@
 
 一个跑在云端的个人 AI 助手：**不需要开电脑**，用户填入自己的模型 API key（BYOK），在手机或电脑上发一句话，agent 就在云端通过 MCP 等工具替你处理日常事务，比如生成 Excel、整理信息、按时汇总并推送通知。
 
-> **状态：早期开发。** 登录后和 agent 对话已经在 AWS 的测试环境跑通，用的是用户自己的 DeepSeek key。有一个简单的网页可以用，目前只能在本地运行。agent 现在只有一个查时间的工具，MCP、定时任务和其他模型厂商都还没做，所以上面说的日常事务是目标，现在还做不到。见[后端 README](backend/README-zh.md) 和[前端 README](frontend/README-zh.md)。
+> **状态：早期开发。** 登录后和 agent 对话已经在 AWS 的测试环境跑通，用的是用户自己的 DeepSeek key。有一个简单的网页可以用，目前只能在本地运行。agent 现在能查时间；生成和修改 Excel 的工具已经写好，还没部署。MCP、定时任务和其他模型厂商都还没做，所以上面说的日常事务是目标，现在还做不到。见[后端 README](backend/README-zh.md) 和[前端 README](frontend/README-zh.md)。
 
 ## 为什么做这个
 

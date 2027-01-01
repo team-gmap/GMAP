@@ -67,4 +67,5 @@ Before you commit, run `npm run lint` and `npm run build`. There are no automate
 - Sign-up and password reset pages.
 - Text that appears while the agent writes it, and formatted Markdown.
 - If you refresh while an answer is being written, the page does not show that it is still coming. Refresh again later to see it.
+- Listing and downloading the Excel files that the agent makes.
 - Deleting a chat, and a list of more than the newest 100.
