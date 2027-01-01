@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { signOut } from "aws-amplify/auth";
 import { callApi } from "@/lib/api";
@@ -61,6 +62,7 @@ export default function HomePage() {
       {page.status === "loadingChats" && <p>Loading chats...</p>}
       {page.status === "ready" && <p>Loaded {page.chats.length} chats.</p>}
       {page.status === "error" && <p className="text-red-600">{page.message}</p>}
+      <p><Link href="/settings" className="underline">Settings</Link></p>
       <button onClick={handleSignOut} className="border p-2">Sign out</button>
     </main>
   );
