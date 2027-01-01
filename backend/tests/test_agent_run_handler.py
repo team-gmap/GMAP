@@ -12,8 +12,9 @@ from aws_durable_execution_sdk_python_testing.runner import DurableFunctionTestR
 
 from gmap.adapters import durable_steps
 from gmap.adapters.excel import ExcelWorkbooks
-from gmap.domain.command_handlers.excel_tools import excel_tools
-from gmap.domain.command_handlers.tools import Toolbox, current_time_tool
+from gmap.domain.command_handlers.tools.current_time_tool import current_time_tool
+from gmap.domain.command_handlers.tools.excel_tools import excel_tools
+from gmap.domain.command_handlers.tools.toolbox import Toolbox
 from gmap.domain.exceptions.agent_exceptions import (
     ModelRefused,
     ModelUnavailable,

@@ -156,7 +156,7 @@ References: [How Claude Code works](https://code.claude.com/docs/en/how-claude-c
 
 ### How the tool loop runs
 
-The code is in `domain/command_handlers/loop.py` and `tools.py`. Which tools there are is decided by the `Toolbox` in `agent_run.py`: `get_current_time`, and `create_excel`, `list_files`, `read_excel` and `edit_excel` (in `excel_tools.py`).
+The code is in `domain/command_handlers/loop.py` and `tools/` (`toolbox.py` carries a call out; each tool, or group of tools, has a file of its own). Which tools there are is decided by the `Toolbox` in `agent_run.py`: `get_current_time`, and `create_excel`, `list_files`, `read_excel` and `edit_excel` (in `tools/excel_tools.py`).
 
 ```
 model-0       the model wants two tools → its reply is saved first

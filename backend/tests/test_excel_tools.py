@@ -7,8 +7,8 @@ from typing import Any
 import pytest
 
 from gmap.adapters.excel import ExcelWorkbooks
-from gmap.domain.command_handlers import excel_tools
-from gmap.domain.command_handlers.tools import ToolContext
+from gmap.domain.command_handlers.tools import excel_tools
+from gmap.domain.command_handlers.tools.toolbox import ToolContext
 from gmap.domain.exceptions.agent_exceptions import StoreUnavailable, ToolFailed
 from gmap.domain.model.run import Run
 from tests.fakes import FakeChatStore, FakeFileStore

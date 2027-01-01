@@ -1,10 +1,11 @@
-"""The tools the model may use, and how one call is carried out.
+"""What a tool is, and how one call is carried out. The tools themselves are in the files next
+to this one.
 
 Every call ends in a result, a failed one too: the model reads what went wrong and decides what
 to do next. A result is saved as soon as there is one, so nothing is lost if the run stops.
 
 A tool can be run a second time if the run crashes at the wrong moment, so for now every tool
-here has to be safe to repeat. One that is not (sending an email) needs a step that never repeats
+has to be safe to repeat. One that is not (sending an email) needs a step that never repeats
 and the user's approval first; neither is written yet.
 """
 
@@ -13,7 +14,6 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from gmap.domain.exceptions.agent_exceptions import ToolFailed
 from gmap.domain.model.chat import holds_chat
@@ -116,42 +116,3 @@ def cut_to(text: str, max_tokens: int) -> str:
         else:
             high = middle
     return text[:low] + CUT_NOTE
-
-
-# --- the tools ---------------------------------------------------------------------------
-
-
-def current_time_tool(now: Callable[[], datetime]) -> Tool:
-    def current_time(arguments: dict[str, Any], context: ToolContext) -> str:
-        name = arguments.get("timezone")
-        if not isinstance(name, str) or not name:
-            raise ToolFailed("`timezone` is required, as an IANA name such as Asia/Tokyo.")
-        try:
-            zone = ZoneInfo(name)
-        except ZoneInfoNotFoundError, ValueError, OSError:  # unknown, malformed, or a folder
-            raise ToolFailed(
-                "That time zone is not known. Use an IANA name such as Asia/Tokyo."
-            ) from None
-        local = now().astimezone(zone)
-        return local.strftime(f"%Y-%m-%d %H:%M:%S, %A, {name} (UTC%:z)")
-
-    return Tool(
-        spec=ToolSpec(
-            name="get_current_time",
-            description=(
-                "Get the current date, time and weekday in one time zone. Use it whenever the "
-                "answer depends on what time it is now. For several places, call it once for each."
-            ),
-            parameters={
-                "type": "object",
-                "properties": {
-                    "timezone": {
-                        "type": "string",
-                        "description": "IANA time zone name, for example Asia/Tokyo or UTC.",
-                    }
-                },
-                "required": ["timezone"],
-            },
-        ),
-        run=current_time,
-    )

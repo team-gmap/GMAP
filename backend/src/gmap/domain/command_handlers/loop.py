@@ -21,7 +21,7 @@ from datetime import UTC, datetime
 from functools import partial
 from typing import Any
 
-from gmap.domain.command_handlers.tools import Toolbox, run_tool
+from gmap.domain.command_handlers.tools.toolbox import Toolbox, run_tool
 from gmap.domain.exceptions.agent_exceptions import (
     ModelRefused,
     ModelUnavailable,
@@ -161,7 +161,7 @@ def _use_tools(
         step = f"tool-{round_number}-{index}"
         carry_out = partial(run_tool, run, chats, toolbox, reply["seq"], index, now)
         try:
-            # Safe only because every tool there is may be run twice (see tools.py).
+            # Safe only because every tool there is may be run twice (see toolbox.py).
             result = steps.run(step, carry_out, retry=True)
         except StepFailed:
             continue  # it left no result, and the next request tells the model so

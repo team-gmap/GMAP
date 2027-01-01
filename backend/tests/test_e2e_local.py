@@ -17,7 +17,8 @@ from moto import mock_aws
 from gmap.adapters.deepseek import DeepSeekModel
 from gmap.adapters.dynamo_chats import DynamoChatStore
 from gmap.adapters.secrets import SecretVault
-from gmap.domain.command_handlers.tools import Toolbox, current_time_tool
+from gmap.domain.command_handlers.tools.current_time_tool import current_time_tool
+from gmap.domain.command_handlers.tools.toolbox import Toolbox
 from gmap.domain.model.context import COMPACT_INSTRUCTION, MISSING_RESULT, ContextPolicy
 from gmap.entrypoints.agent import agent_run
 from gmap.entrypoints.api import cancel_run, chats, memory, model_key, start_run

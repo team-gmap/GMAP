@@ -5,7 +5,8 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from gmap.domain.command_handlers.loop import run_agent
-from gmap.domain.command_handlers.tools import Tool, Toolbox, current_time_tool
+from gmap.domain.command_handlers.tools.current_time_tool import current_time_tool
+from gmap.domain.command_handlers.tools.toolbox import Tool, Toolbox
 from gmap.domain.exceptions.agent_exceptions import ModelRefused
 from gmap.domain.model.context import MISSING_RESULT, WRAP_UP_INSTRUCTION, ContextPolicy
 from gmap.domain.model.run import Failure

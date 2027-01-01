@@ -24,7 +24,7 @@
 | `entrypoints/agent/` | agent 的 Durable Lambda 和它的设置 | agent 循环本身 | `agent_run.py` |
 | `entrypoints/queue/` | 由 SQS 队列触发的 Lambda：读出消息、调用，出错就抛出去让 SQS 重试 | 业务规则、DynamoDB 语句 | `clean_up_run.py` |
 | `domain/model/` | 数据的样子（`TypedDict`）和纯规则：不联网、不读写数据库 | 某个厂商特有的东西 | `context.py`、`run.py` |
-| `domain/command_handlers/` | 安排流程：先做什么、后做什么、出错怎么办 | 具体怎么连外部服务 | `loop.py`、`tools.py`、`learn.py`、`clean_up.py` |
+| `domain/command_handlers/` | 安排流程：先做什么、后做什么、出错怎么办 | 具体怎么连外部服务 | `loop.py`、`tools/`、`learn.py`、`clean_up.py` |
 | `domain/ports/` | 接口（`Protocol`）：业务代码需要外面做什么 | 实现 | `agent_ports.py`、`chat_ports.py` |
 | `domain/exceptions/` | 业务代码认识的错误 | 外部库的异常 | `agent_exceptions.py` |
 | `adapters/` | port 的实现，一个文件连一个外部服务 | 业务决定 | `deepseek.py`、`dynamo_chats.py` |
@@ -148,13 +148,13 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
 
 循环怎么跑见 [backend/README-zh.md](../README-zh.md) 的「工具循环怎么跑」。
 
-1. `domain/command_handlers/tools.py`：照 `current_time_tool` 写一个函数，返回 `Tool`。`spec` 是给模型看的名字、说明和参数（JSON Schema）；`run` 收到参数和一个 `ToolContext`（当前的 run，以及这是其中第几个调用），返回一段文字。
+1. 在 `domain/command_handlers/tools/` 加一个文件（一组相关的工具放同一个文件）：照 `current_time_tool.py` 写一个函数，返回 `Tool`；一组工具照 `excel_tools.py`，返回一个元组。`toolbox.py` 是所有工具共用的，加工具时不用改。`spec` 是给模型看的名字、说明和参数（JSON Schema）；`run` 收到参数和一个 `ToolContext`（当前的 run，以及这是其中第几个调用），返回一段文字。
 2. **参数是模型写的，不可信**：每一项都自己检查。用户是谁只从 run 里取（`context.run`），绝不从参数里取。
 3. 做不到就抛 `ToolFailed`，文字是给模型看的：写清楚怎么改，不放内部信息。其他异常会被当成程序崩了。
 4. **重做一次也要安全**：工具的 step 会自动重试。会写东西的工具用这次调用来给写的东西命名（`context.seq`、`context.index`），重做时写的还是同一个。会发邮件、付款、删东西的先不要加，要等审批和「最多执行一次」。
 5. 要联网或读写数据库时，和别的功能一样：接口写在 `domain/ports/`，实现写在 `adapters/`，再传进工具。
 6. `entrypoints/agent/agent_run.py`：放进 `Toolbox`。用到新的 AWS 操作时，在 `infra/lambda-agent-run.tf` 加权限。
-7. 测试：工具本身在 `tests/test_tools.py` 或单独的文件（`tests/test_excel_tools.py`），和循环一起跑在 `tests/test_agent_tools_loop.py`。
+7. 测试：工具本身放单独的文件（如 `tests/test_excel_tools.py`），`toolbox.py` 和查时间在 `tests/test_tools.py`，和循环一起跑在 `tests/test_agent_tools_loop.py`。
 
 ### 接一个新的模型
 

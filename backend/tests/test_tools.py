@@ -5,13 +5,13 @@ from typing import Any
 
 import pytest
 
-from gmap.domain.command_handlers.tools import (
+from gmap.domain.command_handlers.tools.current_time_tool import current_time_tool
+from gmap.domain.command_handlers.tools.toolbox import (
     CUT_NOTE,
     MAX_RESULT_TOKENS,
     Tool,
     Toolbox,
     ToolContext,
-    current_time_tool,
     cut_to,
     run_tool,
 )

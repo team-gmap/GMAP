@@ -153,7 +153,7 @@ Claude Code 也是这个循环，区别是在哪里跑：
 
 ### 工具循环怎么跑
 
-代码在 `domain/command_handlers/loop.py` 和 `tools.py`，能用哪些工具在 `agent_run.py` 的 `Toolbox` 里定：`get_current_time`，以及 `create_excel`、`list_files`、`read_excel`、`edit_excel`（在 `excel_tools.py`）。
+代码在 `domain/command_handlers/loop.py` 和 `tools/`（怎么执行在 `toolbox.py`，每个或每组工具一个文件），能用哪些工具在 `agent_run.py` 的 `Toolbox` 里定：`get_current_time`，以及 `create_excel`、`list_files`、`read_excel`、`edit_excel`（在 `tools/excel_tools.py`）。
 
 ```
 model-0       模型要用两个工具 → 先存下这条回复

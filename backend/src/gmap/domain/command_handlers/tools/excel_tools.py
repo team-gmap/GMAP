@@ -10,7 +10,7 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import Any
 
-from gmap.domain.command_handlers.tools import Tool, ToolContext
+from gmap.domain.command_handlers.tools.toolbox import Tool, ToolContext
 from gmap.domain.exceptions.agent_exceptions import ToolFailed
 from gmap.domain.model.file import (
     FUNCTIONS,
