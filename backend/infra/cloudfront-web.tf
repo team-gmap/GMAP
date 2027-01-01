@@ -45,19 +45,37 @@ resource "aws_cloudfront_origin_access_control" "web" {
   signing_protocol                  = "sigv4"
 }
 
-# ---------- 补 .html / Adding .html ----------
+# ---------- 网址和文件名 / Addresses and file names ----------
 
 # 网址是 /chat，S3 里的文件是 chat.html。带点的是真文件名（.js、.css），不改。"/" 由 default_root_object 处理。
 # The address is /chat and the file in S3 is chat.html. A path with a dot is a real file name (.js, .css) and
 # stays as it is. default_root_object takes care of "/".
+# 最后多一个斜杠的（/chat/）跳到 /chat，和 Next.js 自己的服务器一样。跳转地址写全域名：不然 //evil.com/ 会跳到别人的网站。
+# An extra slash at the end (/chat/) redirects to /chat, as Next.js's own server does. The redirect names our host
+# in full: otherwise //evil.com/ would lead to someone else's site.
 resource "aws_cloudfront_function" "add_html" {
   name    = "${local.name}-add-html"
   runtime = "cloudfront-js-2.0"
-  comment = "/chat -> /chat.html"
+  comment = "/chat -> /chat.html, /chat/ redirects to /chat"
 
   code = <<-EOT
     function handler(event) {
       const request = event.request;
+
+      if (request.uri !== "/" && request.uri.endsWith("/")) {
+        const path = request.uri.replace(/\/+$/, "");
+        const query = request.rawQueryString();
+        let location = "https://" + request.headers.host.value + path;
+        if (query) {
+          location += "?" + query;
+        }
+        return {
+          statusCode: 308,
+          statusDescription: "Permanent Redirect",
+          headers: { location: { value: location } },
+        };
+      }
+
       if (request.uri !== "/" && !request.uri.includes(".")) {
         request.uri += ".html";
       }
