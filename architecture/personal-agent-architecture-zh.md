@@ -240,13 +240,14 @@ def lambda_handler(event, context: DurableContext):
 
 | 组件 | 选择 | 说明 |
 |---|---|---|
-| 用户登录 | Cognito user pool | 和 FIT3184 A2 一样 |
+| 网页前端 | Next.js（TypeScript） | 代码都在浏览器里运行，只调用下面的 API；见[前端 README](../frontend/README-zh.md)。现在只在本地运行，部署方式没定（第 11 节） |
+| 用户登录 | Cognito user pool | 和 FIT3184 A2 一样；登录页自己写，不用 Cognito 托管的 |
 | 普通请求 | API Gateway REST API + Cognito 授权 | 公开产品需要的 WAF、按用户限流、API key 是 REST API 独有的 |
-| 流式回复、进度 | API Gateway WebSocket API | agent 在后台异步运行，用 boto3 的 `apigatewaymanagementapi` 把内容推给客户端 |
+| 流式回复、进度 | API Gateway WebSocket API | agent 在后台异步运行，用 boto3 的 `apigatewaymanagementapi` 把内容推给客户端。还没做，现在网页每 2 秒查一次 run 的状态，结束后再读回答 |
 | 主循环 | Lambda Durable Functions（python3.14） | 见第 3 节；由启动 Lambda 异步调用 |
 | agent 失败后的收尾 | SQS 死信队列 + 小 Lambda | 执行失败、超时或被停止时，标记 run 的结果并放开对话；收尾失败 5 次转到第二个队列 |
 | 定时任务 | EventBridge Scheduler | 支持 cron、固定频率、一次性；带重试和死信队列 |
-| 推送通知 | SNS 移动推送（APNs / FCM） | A2 用的是 SNS 发邮件，这里换成移动推送 |
+| 推送通知 | SNS 移动推送（APNs / FCM） | A2 用的是 SNS 发邮件，这里换成移动推送。只适用于原生 App；先做的是网页，网页要走 Web Push（第 11 节） |
 | 数据 | DynamoDB（按需计费）+ S3 | |
 | 密钥 | KMS 加密后存储 | 用户的 LLM key 和各服务的 OAuth token |
 | 基础设施即代码 | Terraform | 沿用 A2 的做法 |
@@ -396,7 +397,7 @@ def get_client(user):
 - Python 生态反而更好：Anthropic、OpenAI、Gemini 的官方 SDK，MCP 官方 SDK，LiteLLM 这类多模型适配库都有 Python 版。
 - 团队已经有 Python Lambda + Terraform 的经验。
 
-手机或电脑客户端是另一回事，可能要用到别的语言或框架，见第 11 节。
+客户端是另一回事：先做的是网页，用 Next.js 和 TypeScript，见第 11 节。
 
 **先把服务端 API 做成可以脱离客户端测试的**：用 OpenAPI 描述接口，用 pytest 和 curl 跑通“登录 → 发消息 → 收到 WebSocket 推送 → 审批 → 拿到结果”整条链路。客户端以后换什么技术都不影响服务端。
 
@@ -417,15 +418,23 @@ def get_client(user):
 
 ## 11. 待定问题
 
-1. **客户端（已定方向）**：先做最简单的，重点是服务端 API 先跑通。客户端主要负责展示，但还有几件不是纯展示的事：
-   - 登录，以及 Cognito token 的刷新；
+1. **客户端**：先做网页，用 Next.js（2026-12-31 定），代码在 `frontend/`，怎么运行见[前端 README](../frontend/README-zh.md)。
+
+   已经做好：
+   - 登录和退出（自己写的登录页，token 由 Amplify 自动续期），保存模型 key；
+   - 对话：新建、列表、历史消息、停止、回答途中发新消息打断；手机大小的屏幕也能用。
+
+   还没做：
    - 维护 WebSocket 连接，断线重连后补拉漏掉的消息；
    - 弹出审批界面，把“批准 / 拒绝”发回服务端；
    - 连接外部服务时，打开 OAuth 授权页并处理回调；
-   - 注册推送：把设备 token 交给服务端，用来创建 SNS 推送端点；
-   - 下载生成的文件（S3 预签名链接）。
+   - 推送通知：网页要走 Web Push，不是 SNS 的 APNs / FCM，做推送时再定具体做法；
+   - 下载生成的文件（S3 预签名链接）：服务端接口已经写好，网页上还没有。
 
-   具体用什么技术（网页 / PWA、跨平台框架还是原生 App）等服务端 API 稳定后再定。注意：如果先做网页，手机推送要改走 Web Push，而不是 SNS 的 APNs / FCM。
+   还没定：
+   - 部署方式。现在 `/v1` 靠 `next dev` 转发到 API Gateway，上线后要另外解决；
+   - 开放注册时，注册、邮箱验证、找回密码的页面自己写，还是改用 Cognito 托管的页面；
+   - 以后要不要做原生 App。
 2. **定价与成本**：LLM 走用户的 key，但 Lambda、DynamoDB、推送等基础设施费用谁出？免费额度怎么设？
 3. **部署地区与数据隐私**：用户数据存在哪个 region，保留多久，用户如何删除？
 4. **是否需要执行任意代码**：需要的话，加 MicroVMs 沙箱，复杂度会明显上升。
