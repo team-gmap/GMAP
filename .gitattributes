@@ -1,0 +1,3 @@
+# Every text file uses LF, on Windows too. Terraform hashes some .tf files, and with CRLF on one computer and LF on
+# another it sees a change that is not there.
+* text=auto eol=lf
