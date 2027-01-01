@@ -10,6 +10,9 @@ from dataclasses import dataclass
 from functools import cache
 from typing import Any
 
+import boto3
+
+from gmap.adapters.dynamo_chats import DynamoChatStore
 from gmap.domain.exceptions.chat_exceptions import ChatNotFound
 from gmap.domain.model.chat import Chat, Message, RunStatus
 from gmap.domain.model.ids import is_chat_id, is_run_id
@@ -37,10 +40,6 @@ class Deps:
 
 @cache
 def deps() -> Deps:
-    import boto3
-
-    from gmap.adapters.dynamo_chats import DynamoChatStore
-
     dynamodb: Any = boto3.resource("dynamodb", config=aws_config())  # no type stubs
     return Deps(DynamoChatStore(dynamodb.Table(os.environ["TABLE_NAME"])))
 

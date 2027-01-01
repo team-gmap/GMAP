@@ -6,6 +6,9 @@ from dataclasses import dataclass
 from functools import cache
 from typing import Any, Protocol
 
+import boto3
+
+from gmap.adapters.secrets import SecretVault
 from gmap.entrypoints.api.http import (
     aws_config,
     bad_request,
@@ -30,10 +33,6 @@ class Deps:
 
 @cache
 def deps() -> Deps:
-    import boto3
-
-    from gmap.adapters.secrets import SecretVault
-
     aws = aws_config()
     dynamodb: Any = boto3.resource("dynamodb", config=aws)  # no type stubs
     table = dynamodb.Table(os.environ["TABLE_NAME"])

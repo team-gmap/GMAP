@@ -16,6 +16,8 @@ from contextlib import contextmanager
 from typing import Any
 from urllib.parse import quote
 
+import boto3
+from botocore.config import Config
 from botocore.exceptions import ClientError, ConnectionError, HTTPClientError
 
 from gmap.adapters.dynamo_chats import PASSING_ERRORS, owner_key
@@ -32,9 +34,6 @@ PASSING = PASSING_ERRORS | {"InternalError", "SlowDown", "RequestTimeout"}  # S3
 def s3_client(region: str | None) -> Any:
     """Set up so that a download link names the region's own host and is signed with SigV4: with
     boto3's defaults it came out with the old signature and the global host."""
-    import boto3
-    from botocore.config import Config
-
     config = Config(
         signature_version="s3v4",
         s3={"addressing_style": "virtual"},

@@ -100,6 +100,10 @@ def run_agent(run: Run, chats: ChatStore, model: Model, steps: Steps, policy: Co
 ### entrypoint：组装，然后调用
 
 ```python
+import boto3                               # import 一律写在文件顶部
+
+from gmap.adapters.dynamo_chats import DynamoChatStore
+
 @dataclass(frozen=True)
 class Deps:                                # 这个函数需要的全部东西，类型写 port
     chats: ChatApi
@@ -107,8 +111,7 @@ class Deps:                                # 这个函数需要的全部东西�
 
 @cache                                     # 每个 Lambda 环境只建一次
 def deps() -> Deps:
-    import boto3                           # 用到时才加载
-    from gmap.adapters.dynamo_chats import DynamoChatStore
+    dynamodb: Any = boto3.resource("dynamodb", config=aws_config())
     ...
 
 def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
@@ -116,6 +119,7 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     ...
 ```
 
+- import 写在文件顶部，不写在 `deps()` 里。理由：Lambda 初始化时 CPU 多，进了 handler 就只按内存分。写在 `deps()` 里时，256 MB 的函数冷启动后第一个请求要 7 秒。
 - `Deps` 只放 client 和设置，**绝不放用户的数据或 key**：下一次调用可能是另一个用户。
 - 测试时用 `monkeypatch` 把 `deps` 换掉，就能传进假的。
 

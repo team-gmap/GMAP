@@ -100,6 +100,10 @@ def run_agent(run: Run, chats: ChatStore, model: Model, steps: Steps, policy: Co
 ### An entry point puts the parts together, then calls
 
 ```python
+import boto3                               # imports always go at the top of the file
+
+from gmap.adapters.dynamo_chats import DynamoChatStore
+
 @dataclass(frozen=True)
 class Deps:                                # everything this function needs, typed as ports
     chats: ChatApi
@@ -107,8 +111,7 @@ class Deps:                                # everything this function needs, typ
 
 @cache                                     # built once per Lambda environment
 def deps() -> Deps:
-    import boto3                           # loaded only when needed
-    from gmap.adapters.dynamo_chats import DynamoChatStore
+    dynamodb: Any = boto3.resource("dynamodb", config=aws_config())
     ...
 
 def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
@@ -116,6 +119,7 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     ...
 ```
 
+- Imports go at the top of the file, not inside `deps()`. Lambda gives extra CPU while a function starts up; once the handler runs, CPU depends on the memory setting. With the imports inside `deps()`, the first request after a cold start took 7 seconds at 256 MB.
 - `Deps` holds clients and settings, **never a user's data or key**: the next call may be another user's.
 - Tests replace `deps` with `monkeypatch` to pass in fakes.
 

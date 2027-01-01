@@ -13,6 +13,11 @@ from dataclasses import dataclass
 from functools import cache
 from typing import Any
 
+import boto3
+
+from gmap.adapters.dynamo_chats import DynamoChatStore
+from gmap.adapters.lambda_runs import LambdaRunStarter
+from gmap.adapters.secrets import SecretVault
 from gmap.domain.exceptions.chat_exceptions import ChatBusy, ChatNotFound
 from gmap.domain.model.chat import MAX_MESSAGE_CHARS
 from gmap.domain.model.ids import is_chat_id, new_id
@@ -42,12 +47,6 @@ class Deps:
 
 @cache
 def deps() -> Deps:
-    import boto3
-
-    from gmap.adapters.dynamo_chats import DynamoChatStore
-    from gmap.adapters.lambda_runs import LambdaRunStarter
-    from gmap.adapters.secrets import SecretVault
-
     aws = aws_config()
     dynamodb: Any = boto3.resource("dynamodb", config=aws)  # no type stubs
     table = dynamodb.Table(os.environ["TABLE_NAME"])

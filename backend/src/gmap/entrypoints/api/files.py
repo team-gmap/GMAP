@@ -11,6 +11,9 @@ from dataclasses import dataclass
 from functools import cache
 from typing import Any
 
+import boto3
+
+from gmap.adapters.stored_files import StoredFiles, s3_client
 from gmap.domain.model.file import LISTED_FILES, FileRecord, is_file_id
 from gmap.domain.model.ids import is_run_id
 from gmap.domain.model.run import PERSONAL_SPACE
@@ -37,10 +40,6 @@ class Deps:
 
 @cache
 def deps() -> Deps:
-    import boto3
-
-    from gmap.adapters.stored_files import StoredFiles, s3_client
-
     dynamodb: Any = boto3.resource("dynamodb", config=aws_config())  # no type stubs
     table = dynamodb.Table(os.environ["TABLE_NAME"])
     return Deps(StoredFiles(table, s3_client(None), os.environ["FILES_BUCKET"]))

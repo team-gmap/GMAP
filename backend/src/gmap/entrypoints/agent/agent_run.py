@@ -14,9 +14,16 @@ from datetime import UTC, datetime
 from functools import cache, partial
 from typing import Any
 
+import boto3
 from aws_durable_execution_sdk_python import DurableContext, durable_execution
+from botocore.config import Config
 
+from gmap.adapters.deepseek import CONTEXT_WINDOW_TOKENS, DeepSeekModel
 from gmap.adapters.durable_steps import DurableSteps
+from gmap.adapters.dynamo_chats import DynamoChatStore
+from gmap.adapters.excel import ExcelWorkbooks
+from gmap.adapters.secrets import SecretVault
+from gmap.adapters.stored_files import StoredFiles, s3_client
 from gmap.domain.command_handlers.learn import learn
 from gmap.domain.command_handlers.loop import run_agent
 from gmap.domain.command_handlers.tools.current_time_tool import current_time_tool
@@ -43,15 +50,6 @@ class Deps:
 
 @cache
 def deps() -> Deps:
-    import boto3
-    from botocore.config import Config
-
-    from gmap.adapters.deepseek import CONTEXT_WINDOW_TOKENS, DeepSeekModel
-    from gmap.adapters.dynamo_chats import DynamoChatStore
-    from gmap.adapters.excel import ExcelWorkbooks
-    from gmap.adapters.secrets import SecretVault
-    from gmap.adapters.stored_files import StoredFiles, s3_client
-
     aws = Config(
         connect_timeout=2,
         read_timeout=10,

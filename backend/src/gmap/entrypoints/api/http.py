@@ -10,6 +10,8 @@ uses for its own errors (infra/api-gateway-rest.tf), so a client reads one forma
 import json
 from typing import Any
 
+from botocore.config import Config
+
 JSON = {"Content-Type": "application/json"}
 PROBLEM = {"Content-Type": "application/problem+json"}
 TITLES = {
@@ -77,9 +79,7 @@ def int_param(params: dict[str, str], name: str, default: int, low: int, high: i
     return None if value < low else min(value, high)
 
 
-def aws_config() -> Any:
-    from botocore.config import Config
-
+def aws_config() -> Config:
     # Every call has a timeout: a Lambda that waits on a dead connection is billed for it.
     return Config(
         connect_timeout=2, read_timeout=10, retries={"mode": "standard", "total_max_attempts": 3}
