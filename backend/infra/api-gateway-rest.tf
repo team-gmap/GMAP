@@ -111,6 +111,7 @@ resource "aws_api_gateway_deployment" "api" {
       filesha1("${path.module}/lambda-api.tf"),
       [for id in values(local.path_ids) : id],
       aws_api_gateway_resource.chat.id,
+      aws_api_gateway_resource.file.id,
       aws_api_gateway_resource.settings.id,
       [for method in aws_api_gateway_method.route : method.id],
       [for integration in aws_api_gateway_integration.route : integration.id],

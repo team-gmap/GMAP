@@ -3,8 +3,14 @@
 from collections.abc import Callable, Sequence
 from typing import Any
 
-from gmap.domain.exceptions.agent_exceptions import StepFailed, Superseded, Transient
+from gmap.domain.exceptions.agent_exceptions import (
+    StepFailed,
+    StoreUnavailable,
+    Superseded,
+    Transient,
+)
 from gmap.domain.model.chat import Chat, Message, NewReply, Summary
+from gmap.domain.model.file import FileRecord, run_prefix
 from gmap.domain.model.memory import Learned, Memory
 from gmap.domain.model.run import Outcome, Run, Usage, WorkspaceKind
 from gmap.domain.model.tool import ToolCall, ToolResult, ToolSpec
@@ -253,3 +259,44 @@ class InlineSteps:
                 self.saved[name] = result
                 return result
         raise AssertionError("unreachable")
+
+
+class FakeFileStore:
+    """A FileStore and FileApi. Files are kept by owner and workspace, as the real one keeps them.
+    With `failures`, that many of the next saves fail for the moment."""
+
+    def __init__(self, failures: int = 0) -> None:
+        self.files: dict[tuple[str, str, str], tuple[FileRecord, bytes]] = {}
+        self.failures = failures
+        self.saves = 0
+
+    def save(self, user_id: str, space_id: str, record: FileRecord, data: bytes) -> None:
+        self.saves += 1
+        if self.failures:
+            self.failures -= 1
+            raise StoreUnavailable("files")
+        self.files[user_id, space_id, record["file_id"]] = (record, data)
+
+    def load(self, user_id: str, space_id: str, file_id: str) -> tuple[FileRecord, bytes]:
+        found = self.files.get((user_id, space_id, file_id))
+        if not found:
+            raise LookupError("no such file")
+        return found
+
+    def find(self, user_id: str, space_id: str, file_id: str) -> FileRecord:
+        return self.load(user_id, space_id, file_id)[0]
+
+    def newest(
+        self, user_id: str, space_id: str, limit: int, run_id: str | None = None
+    ) -> list[FileRecord]:
+        prefix = run_prefix(run_id) if run_id else "f-"
+        mine = [
+            record
+            for (user, space, file_id), (record, _) in self.files.items()
+            if (user, space) == (user_id, space_id) and file_id.startswith(prefix)
+        ]
+        return sorted(mine, key=lambda record: record["file_id"], reverse=True)[:limit]
+
+    def download_url(self, user_id: str, space_id: str, file_id: str, seconds: int) -> str:
+        self.find(user_id, space_id, file_id)
+        return f"https://files.invalid/{file_id}?expires={seconds}"

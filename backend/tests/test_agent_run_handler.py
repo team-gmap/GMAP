@@ -11,6 +11,8 @@ from aws_durable_execution_sdk_python_testing.invoker import InProcessInvoker
 from aws_durable_execution_sdk_python_testing.runner import DurableFunctionTestRunner
 
 from gmap.adapters import durable_steps
+from gmap.adapters.excel import ExcelWorkbooks
+from gmap.domain.command_handlers.excel_tools import excel_tools
 from gmap.domain.command_handlers.tools import Toolbox, current_time_tool
 from gmap.domain.exceptions.agent_exceptions import (
     ModelRefused,
@@ -22,7 +24,15 @@ from gmap.domain.model.context import ContextPolicy
 from gmap.domain.model.run import Failure
 from gmap.entrypoints.agent import agent_run
 from gmap.entrypoints.agent.agent_run import Deps, handler
-from tests.fakes import CHAT_ID, USER_ID, FakeChatStore, ScriptedModel, model_reply, tool_reply
+from tests.fakes import (
+    CHAT_ID,
+    USER_ID,
+    FakeChatStore,
+    FakeFileStore,
+    ScriptedModel,
+    model_reply,
+    tool_reply,
+)
 
 SMALL_CHAT = [("user", "hi", 10), ("assistant", "hello", 10), ("user", "what is 2+2?", 10)]
 BIG_CHAT = [("user" if i % 2 == 0 else "assistant", f"message {i + 1}", 100_000) for i in range(7)]
@@ -480,3 +490,23 @@ def test_a_tool_call_that_was_saved_just_before_a_crash_is_carried_out(monkeypat
     assert json.loads(result.result or "null") == {"status": "done"}
     assert store.messages[5]["content"] == "It is 09:30."
     assert len(model.requests) == 2
+
+
+@pytest.mark.parametrize("failures", [1, 10], ids=["passes", "goes on"])
+def test_a_file_store_that_fails_is_retried_and_the_run_still_ends(monkeypatch, failures):
+    store = FakeChatStore(SMALL_CHAT, run_id="r-0198f0c4b2aa1122334455")
+    files = FakeFileStore(failures=failures)
+    now = lambda: datetime(2027, 1, 1, 3, 0, tzinfo=UTC)  # noqa: E731
+    toolbox = Toolbox(excel_tools(files, ExcelWorkbooks(), now), store)
+    asks = tool_reply(("create_excel", '{"name": "a", "sheets": [{"name": "S", "rows": [[1]]}]}'))
+    model = ScriptedModel(asks, model_reply("There you go."))
+    result = start(monkeypatch, store, model, toolbox)
+
+    assert json.loads(result.result or "null")["status"] == "done"
+    assert "active_run_id" not in store.chat
+    if failures == 1:
+        assert (files.saves, len(files.files)) == (2, 1)
+        assert model.requests[1][-1]["is_error"] is False
+    else:  # given up after three tries: the model is told it has no result
+        assert (files.saves, len(files.files)) == (3, 0)
+        assert model.requests[1][-1]["is_error"] is True

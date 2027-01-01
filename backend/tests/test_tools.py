@@ -10,6 +10,7 @@ from gmap.domain.command_handlers.tools import (
     MAX_RESULT_TOKENS,
     Tool,
     Toolbox,
+    ToolContext,
     current_time_tool,
     cut_to,
     run_tool,
@@ -23,6 +24,7 @@ from tests.fakes import FakeChatStore
 
 NOW = datetime(2026, 12, 31, 0, 30, tzinfo=UTC)
 CHAT = [("user", "what time is it?", 10)]
+CONTEXT = ToolContext(FakeChatStore(CHAT).run, 2, 0)
 
 
 def now() -> datetime:
@@ -30,7 +32,9 @@ def now() -> datetime:
 
 
 def tool(name: str, run) -> Tool:
-    return Tool(ToolSpec(name=name, description="", parameters={"type": "object"}), run)
+    """A tool that only looks at its arguments."""
+    spec = ToolSpec(name=name, description="", parameters={"type": "object"})
+    return Tool(spec, lambda arguments, context: run(arguments))
 
 
 def asked(name: str, arguments: str) -> FakeChatStore:
@@ -76,6 +80,18 @@ def test_arguments_that_make_no_sense_are_reported_to_the_model_not_run(argument
     assert message.get("is_error") is True
     assert "JSON" in message["content"]
     assert ran == []
+
+
+def test_a_tool_is_told_which_call_of_which_run_it_is_carrying_out():
+    store = asked("echo", "{}")
+    seen: list[ToolContext] = []
+
+    def note(arguments: dict[str, Any], context: ToolContext) -> str:
+        seen.append(context)
+        return ""
+
+    saved(store, Tool(ToolSpec(name="echo", description="", parameters={}), note))
+    assert seen == [ToolContext(store.run, 2, 0)]
 
 
 def test_a_tool_that_does_not_exist_is_reported_with_the_ones_that_do():
@@ -151,10 +167,10 @@ def test_a_result_that_fits_is_left_alone():
     ],
 )
 def test_the_time_is_given_for_the_zone_with_its_date_and_weekday(timezone, expected):
-    assert current_time_tool(now).run({"timezone": timezone}) == expected
+    assert current_time_tool(now).run({"timezone": timezone}, CONTEXT) == expected
 
 
 @pytest.mark.parametrize("timezone", [None, "", 9, "Tokyo time", "../../etc/passwd", "Asia", "/x"])
 def test_a_zone_that_is_not_one_is_refused_in_words_the_model_can_use(timezone):
     with pytest.raises(ToolFailed, match="Asia/Tokyo"):
-        current_time_tool(now).run({"timezone": timezone})
+        current_time_tool(now).run({"timezone": timezone}, CONTEXT)

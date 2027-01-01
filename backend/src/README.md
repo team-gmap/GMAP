@@ -148,13 +148,13 @@ The other rules are under "Rules for the agent code" in [backend/README.md](../R
 
 How the loop runs is under "How the tool loop runs" in [backend/README.md](../README.md).
 
-1. `domain/command_handlers/tools.py`: write a function that returns a `Tool`, following `current_time_tool`. `spec` is what the model sees: the name, the description and the arguments (JSON Schema). `run` gets the arguments and returns text.
-2. **The model wrote the arguments, so do not trust them**: check each one. Who the user is comes only from the run, never from an argument.
+1. `domain/command_handlers/tools.py`: write a function that returns a `Tool`, following `current_time_tool`. `spec` is what the model sees: the name, the description and the arguments (JSON Schema). `run` gets the arguments and a `ToolContext` (the run, and which call of it this is) and returns text.
+2. **The model wrote the arguments, so do not trust them**: check each one. Who the user is comes only from the run (`context.run`), never from an argument.
 3. When it cannot be done, raise `ToolFailed`. The model reads the text: say what to change, and put nothing internal in it. Any other exception counts as a crash.
-4. **It has to be safe to run twice**: a tool's step is retried automatically. Do not add one that sends email, pays or deletes yet; that needs approvals and an "at most once" step.
+4. **It has to be safe to run twice**: a tool's step is retried automatically. A tool that writes names what it writes after the call (`context.seq`, `context.index`), so a repeat writes the same thing again. Do not add one that sends email, pays or deletes yet; that needs approvals and an "at most once" step.
 5. If it needs the network or the database, do as for anything else: the interface in `domain/ports/`, the implementation in `adapters/`, passed in to the tool.
 6. `entrypoints/agent/agent_run.py`: put it in the `Toolbox`. If it uses a new AWS operation, add the permission in `infra/lambda-agent-run.tf`.
-7. Tests: the tool itself in `tests/test_tools.py`, together with the loop in `tests/test_agent_tools_loop.py`.
+7. Tests: the tool itself in `tests/test_tools.py` or a file of its own (`tests/test_excel_tools.py`), together with the loop in `tests/test_agent_tools_loop.py`.
 
 ### Add another model
 

@@ -4,10 +4,10 @@ so this catches a wrong name or missing setting without an account."""
 import pytest
 
 from gmap.entrypoints.agent import agent_run
-from gmap.entrypoints.api import cancel_run, chats, memory, model_key, start_run
+from gmap.entrypoints.api import cancel_run, chats, files, memory, model_key, start_run
 from gmap.entrypoints.queue import clean_up_run
 
-MODULES = (agent_run, cancel_run, chats, clean_up_run, memory, model_key, start_run)
+MODULES = (agent_run, cancel_run, chats, clean_up_run, files, memory, model_key, start_run)
 ENVIRONMENT = {
     "AWS_DEFAULT_REGION": "ap-southeast-2",
     "AWS_ACCESS_KEY_ID": "test",
@@ -16,6 +16,7 @@ ENVIRONMENT = {
     "KMS_KEY_ID": "key-id",
     "AGENT_FUNCTION": "gmap-test-agent",
     "DEEPSEEK_MODEL": "deepseek-flash",
+    "FILES_BUCKET": "gmap-test-files",
 }
 
 
@@ -35,12 +36,19 @@ def test_every_function_builds_from_the_settings_terraform_gives_it(aws_settings
     assert agent_run.deps().model_for("u1") is not None
     toolbox = agent_run.deps().toolbox
     assert toolbox is not None
-    assert [spec["name"] for spec in toolbox.specs] == ["get_current_time"]
+    assert [spec["name"] for spec in toolbox.specs] == [
+        "get_current_time",
+        "create_excel",
+        "list_files",
+        "read_excel",
+        "edit_excel",
+    ]
     assert toolbox.store is agent_run.deps().chats
     assert chats.deps().chats is not None
     assert memory.deps().chats is not None
     assert cancel_run.deps().chats is not None
     assert clean_up_run.deps().chats is not None
+    assert files.deps().files is not None
     assert model_key.deps().vault is not None
     assert start_run.deps().has_key is not None
     assert start_run.deps().launch is not None

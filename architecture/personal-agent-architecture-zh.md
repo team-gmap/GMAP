@@ -292,14 +292,14 @@ DynamoDB 用单表设计，分区键带上用户；对话、run 和笔记还要�
 | 任务执行 run | `USER#<sub>#SPACE#<space>` | `RUN#<run_id>` |
 | 关于用户的笔记（长期记忆） | `USER#<sub>#SPACE#<space>` | `MEM#<memory_id>` |
 | 定时任务 | `USER#<sub>` | `SCHED#<schedule_id>` |
-| 生成的文件 | `USER#<sub>` | `FILE#<file_id>` |
+| 生成的文件 | `USER#<sub>#SPACE#<space>` | `FILE#<file_id>` |
 | WebSocket 连接 | `USER#<sub>` | `WS#<connection_id>` |
 
-S3 也一样，对象键以 `users/<sub>/` 开头。WebSocket 断开事件只带连接 ID，需要一个从连接 ID 反查用户的索引。
+S3 也一样，对象键以 `users/<sub>/` 开头（生成的文件是 `users/<sub>/spaces/<space>/files/<file_id>.xlsx`）。WebSocket 断开事件只带连接 ID，需要一个从连接 ID 反查用户的索引。
 
 **space 是什么：** 同一个用户下面再分开的一块数据。现在每个用户只有一个 `personal`。以后给公司用时，同一个人在公司里用另一个 space，公司的 agent 按公司的 space 去查，读不到这个人的个人对话、run 和笔记。现在 `space_id` 由服务端固定写成 `personal`；以后要由客户端来选时，服务端必须先确认这个用户属于那个 space。
 
-定时任务、文件这些还没做的数据，要不要也带 space，做的时候再定。
+生成的文件已经定为按 space 分开。定时任务这类还没做的数据，要不要也带 space，做的时候再定。
 
 **run 是什么：** 一次任务执行。用户发一句话，或者某个定时任务到点触发，都会产生一个 run。启动 Lambda 先建 run 记录，再启动 Durable 执行：
 

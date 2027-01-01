@@ -11,12 +11,13 @@ import os
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from functools import cache
+from functools import cache, partial
 from typing import Any
 
 from aws_durable_execution_sdk_python import DurableContext, durable_execution
 
 from gmap.adapters.durable_steps import DurableSteps
+from gmap.domain.command_handlers.excel_tools import excel_tools
 from gmap.domain.command_handlers.learn import learn
 from gmap.domain.command_handlers.loop import run_agent
 from gmap.domain.command_handlers.tools import Toolbox, current_time_tool
@@ -46,7 +47,9 @@ def deps() -> Deps:
 
     from gmap.adapters.deepseek import CONTEXT_WINDOW_TOKENS, DeepSeekModel
     from gmap.adapters.dynamo_chats import DynamoChatStore
+    from gmap.adapters.excel import ExcelWorkbooks
     from gmap.adapters.secrets import SecretVault
+    from gmap.adapters.stored_files import StoredFiles, s3_client
 
     aws = Config(
         connect_timeout=2,
@@ -64,7 +67,10 @@ def deps() -> Deps:
 
     policy = policy_from_env(os.environ, CONTEXT_WINDOW_TOKENS)
     store = DynamoChatStore(table)
-    toolbox = Toolbox((current_time_tool(lambda: datetime.now(UTC)),), store)
+    files = StoredFiles(table, s3_client(None), os.environ["FILES_BUCKET"])
+    now = partial(datetime.now, UTC)
+    tools = (current_time_tool(now), *excel_tools(files, ExcelWorkbooks(), now))
+    toolbox = Toolbox(tools, store)
     return Deps(store, model_for, policy, toolbox)
 
 

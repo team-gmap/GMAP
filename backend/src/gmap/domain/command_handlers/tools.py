@@ -27,9 +27,20 @@ CUT_NOTE = "\n[The result was too long. It was cut here, and the rest was not ke
 
 
 @dataclass(frozen=True)
+class ToolContext:
+    """Which call a tool is carrying out. Who the user is comes from `run` and from nowhere else.
+    A repeat of the same call has the same context, so a tool can name what it makes after it."""
+
+    run: Run
+    seq: int  # the reply that asked for the tool
+    index: int  # which of that reply's calls, from 0
+
+
+@dataclass(frozen=True)
 class Tool:
     spec: ToolSpec
-    run: Callable[[dict[str, Any]], str]  # raises ToolFailed with a reason the model can use
+    # Raises ToolFailed with a reason the model can use.
+    run: Callable[[dict[str, Any], ToolContext], str]
 
 
 @dataclass(frozen=True)
@@ -60,13 +71,14 @@ def run_tool(
         # Nothing new is started for a run that was interrupted or cancelled.
         if not holds_chat(chats.load_chat(run), run["run_id"]):
             return {"ok": False, "code": Failure.SUPERSEDED}
-        toolbox.store.save_tool_result(run, seq, index, _carry_out(call, toolbox.tools))
+        result = _carry_out(call, toolbox.tools, ToolContext(run, seq, index))
+        toolbox.store.save_tool_result(run, seq, index, result)
     return {"ok": True, "at": int(now().timestamp())}
 
 
-def _carry_out(call: ToolCall, tools: tuple[Tool, ...]) -> ToolResult:
+def _carry_out(call: ToolCall, tools: tuple[Tool, ...], context: ToolContext) -> ToolResult:
     try:
-        content = _use(call, tools)
+        content = _use(call, tools, context)
         is_error = False
     except ToolFailed as failed:
         content = str(failed)
@@ -77,7 +89,7 @@ def _carry_out(call: ToolCall, tools: tuple[Tool, ...]) -> ToolResult:
     )
 
 
-def _use(call: ToolCall, tools: tuple[Tool, ...]) -> str:
+def _use(call: ToolCall, tools: tuple[Tool, ...], context: ToolContext) -> str:
     """The name and the arguments are whatever the model wrote, so neither is trusted."""
     tool = next((t for t in tools if t.spec["name"] == call["name"]), None)
     if tool is None:
@@ -89,7 +101,7 @@ def _use(call: ToolCall, tools: tuple[Tool, ...]) -> str:
         raise ToolFailed("The arguments are not valid JSON. Write them again.") from None
     if not isinstance(arguments, dict):
         raise ToolFailed("The arguments have to be a JSON object.")
-    return tool.run(arguments)
+    return tool.run(arguments, context)
 
 
 def cut_to(text: str, max_tokens: int) -> str:
@@ -110,7 +122,7 @@ def cut_to(text: str, max_tokens: int) -> str:
 
 
 def current_time_tool(now: Callable[[], datetime]) -> Tool:
-    def current_time(arguments: dict[str, Any]) -> str:
+    def current_time(arguments: dict[str, Any], context: ToolContext) -> str:
         name = arguments.get("timezone")
         if not isinstance(name, str) or not name:
             raise ToolFailed("`timezone` is required, as an IANA name such as Asia/Tokyo.")

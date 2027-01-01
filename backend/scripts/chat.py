@@ -10,10 +10,12 @@ Run from backend/, after `terraform apply` (see docs/cloud-agent-setup.md):
     uv run python scripts/chat.py cancel RUN_ID     # stop an answer, send nothing new
     uv run python scripts/chat.py memory            # what the agent remembers about you
     uv run python scripts/chat.py forget [MEMORY_ID]  # forget one note, or all of them
+    uv run python scripts/chat.py files             # the Excel files the agent made for you
+    uv run python scripts/chat.py download FILE_ID  # save one in the current folder
     uv run python scripts/chat.py check             # does the stack behave? (needs your key saved)
 
 It signs in a made-up test user with your AWS credentials (Cognito's admin calls), then talks to
-the API exactly as an app would. Nothing is stored on disk.
+the API exactly as an app would. Nothing is stored on disk but a file you download.
 """
 
 import argparse
@@ -24,6 +26,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from pathlib import Path
@@ -74,11 +77,13 @@ def converse(
     *,
     sleep: Callable[[float], None] = time.sleep,
     interrupt: bool = False,
+    show_files: bool = False,
 ) -> tuple[str | None, str | None]:
     """Send a message, wait for the run, return (the answer, the chat id).
 
     The answer is None if the run did not produce one. With no chat id a new chat is started.
     With `interrupt`, a run still answering the chat is cut off and this message takes over.
+    With `show_files`, the files the run made are named, answer or not.
     """
     body: dict[str, Any] = {"prompt": text}
     if chat_id:
@@ -105,6 +110,13 @@ def converse(
             return None, chat_id
         sleep(POLL_SECONDS)
         waited += POLL_SECONDS
+    if show_files:
+        status, made = api.call("GET", f"/v1/files?run_id={run_id}")
+        for f in made["files"] if status == 200 else []:
+            say(
+                f"(file {f['file_id']}: {f['name']}, {f['size']:,} bytes. "
+                f"To save it: download {f['file_id']})"
+            )
     if run["status"] == "failed":
         say(f"! the run failed ({run.get('error')}): {run.get('message', '')}")
         return None, chat_id
@@ -209,13 +221,13 @@ def talk(api: Api, chat_id: str | None) -> int:
             return 0
         if not text:
             return 0
-        reply, chat_id = converse(api, chat_id, text)
+        reply, chat_id = converse(api, chat_id, text, show_files=True)
         if chat_id and reply is not None:
             print(f"agent> {reply}   [chat {chat_id}]")
 
 
 def interrupt(api: Api, chat_id: str, text: str) -> int:
-    reply, _ = converse(api, chat_id, text, interrupt=True)
+    reply, _ = converse(api, chat_id, text, interrupt=True, show_files=True)
     if reply is not None:
         print(f"agent> {reply}")
     return 0 if reply is not None else 1
@@ -249,6 +261,55 @@ def forget(api: Api, memory_id: str | None, say: Callable[[str], None] = print) 
         return 0
     say(f"! {status} {problem_text(body)}")
     return 1
+
+
+def show_files(api: Api, say: Callable[[str], None] = print) -> int:
+    status, body = api.call("GET", "/v1/files")
+    if status != 200:
+        say(f"! {status} {problem_text(body)}")
+        return 1
+    for f in body["files"]:
+        say(f"{f['file_id']}  {f['created_at']}  {f['name']}  ({f['size']:,} bytes)")
+    if not body["files"]:
+        say("No files yet.")
+    return 0
+
+
+def _fetch(url: str) -> tuple[bytes, str | None]:
+    """The file behind a download link, and its Content-Disposition. The link needs no token."""
+    with urllib.request.urlopen(url, timeout=HTTP_SECONDS) as response:
+        return response.read(), response.headers.get("Content-Disposition")
+
+
+def _saved_name(disposition: str | None, file_id: str) -> str:
+    """The name the server gave, cut to a bare file name: it never chooses the folder."""
+    _, marker, encoded = (disposition or "").partition("filename*=UTF-8''")
+    name = Path(urllib.parse.unquote(encoded.split(";")[0])).name if marker else ""
+    return name if name not in ("", "..") else f"{file_id}.xlsx"
+
+
+def download(
+    api: Api,
+    file_id: str,
+    folder: Path,
+    say: Callable[[str], None] = print,
+    *,
+    fetch: Callable[[str], tuple[bytes, str | None]] = _fetch,
+) -> int:
+    status, body = api.call("GET", f"/v1/files/{file_id}/download")
+    if status != 200:
+        say(f"! {status} {problem_text(body)}")
+        return 1
+    data, disposition = fetch(body["url"])
+    target = folder / _saved_name(disposition, file_id)
+    try:
+        with target.open("xb") as out:
+            out.write(data)
+    except FileExistsError:
+        say(f"! {target} is there already: move it first.")
+        return 1
+    say(f"Saved {target}")
+    return 0
 
 
 def check(out: dict[str, Any]) -> int:
@@ -375,6 +436,8 @@ def main(argv: list[str] | None = None) -> int:
     commands.add_parser("forget", help="forget one note, or all").add_argument(
         "memory_id", nargs="?"
     )
+    commands.add_parser("files", help="list the files the agent made")
+    commands.add_parser("download", help="save one of them here").add_argument("file_id")
     args = parser.parse_args(argv)
 
     out = stack_outputs()
@@ -397,6 +460,10 @@ def main(argv: list[str] | None = None) -> int:
             return show_memory(api)
         case "forget":
             return forget(api, args.memory_id)
+        case "files":
+            return show_files(api)
+        case "download":
+            return download(api, args.file_id, Path.cwd())
     status, body = api.call("GET", "/v1/chats")
     for chat in body["chats"] if status == 200 else []:
         print(f"{chat['chat_id']}  {chat['updated_at']}  {chat['title']}")

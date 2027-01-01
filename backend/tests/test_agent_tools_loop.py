@@ -96,7 +96,7 @@ def test_results_that_make_the_request_too_large_stop_the_run():
     store = FakeChatStore(CHAT)
     big = Tool(
         ToolSpec(name="big", description="", parameters={"type": "object"}),
-        lambda arguments: "a" * 10_000,  # 3,000 tokens
+        lambda arguments, context: "a" * 10_000,  # 3,000 tokens
     )
     model = ScriptedModel(tool_reply(("big", "{}"), prompt=1_000))
     outcome, _ = go(store, model, tools=(big,), compact_at=2_000, keep_recent=50, hard_limit=3_000)
@@ -119,7 +119,7 @@ def test_a_call_that_was_cut_off_by_the_output_limit_is_never_run():
 
 
 def test_a_tool_that_crashes_does_not_end_the_run():
-    def crash(arguments):
+    def crash(arguments, context):
         raise RuntimeError("bug")
 
     store = FakeChatStore(CHAT)
@@ -169,7 +169,7 @@ def test_a_model_that_asks_for_a_tool_when_told_not_to_gets_none():
 def test_an_interrupt_while_a_tool_runs_keeps_its_result_and_starts_nothing_more():
     store = FakeChatStore(CHAT)
 
-    def interrupted(arguments):
+    def interrupted(arguments, context):
         store.chat["active_run_id"] = "r-newer"
         return "done"
 
