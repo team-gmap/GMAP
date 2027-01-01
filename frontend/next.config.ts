@@ -32,9 +32,15 @@ const developmentConfig: NextConfig = {
   },
 };
 
+// `npm run build`: write the site to out/ as plain files, for S3. This cannot be combined with rewrites.
+const productionConfig: NextConfig = {
+  ...nextConfig,
+  output: "export",
+};
+
 export default function config(phase: string): NextConfig {
   if (phase === PHASE_DEVELOPMENT_SERVER) {
     return developmentConfig;
   }
-  return nextConfig;
+  return productionConfig;
 }
