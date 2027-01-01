@@ -39,6 +39,14 @@ locals {
       actions     = ["dynamodb:GetItem", "dynamodb:Query"]
       extra       = []
     }
+    "files" = {
+      description = "List the files the agent made and hand out download links"
+      handler     = "gmap.entrypoints.api.files.handler"
+      policy_name = "read-files"
+      actions     = ["dynamodb:GetItem", "dynamodb:Query"]
+      # 下载链接用的就是这个角色的权限。/ The download link works with this role's permission.
+      extra = [{ Effect = "Allow", Action = "s3:GetObject", Resource = "${aws_s3_bucket.files.arn}/users/*" }]
+    }
     "memory" = {
       description = "See and delete what the agent remembers about the user"
       handler     = "gmap.entrypoints.api.memory.handler"
@@ -64,6 +72,8 @@ locals {
     run_status    = { function = "chats", method = "GET", path = "run", arn_path = "v1/runs/*" }
     list_chats    = { function = "chats", method = "GET", path = "chats", arn_path = "v1/chats" }
     read_messages = { function = "chats", method = "GET", path = "chat_messages", arn_path = "v1/chats/*/messages" }
+    list_files    = { function = "files", method = "GET", path = "files", arn_path = "v1/files" }
+    download_file = { function = "files", method = "GET", path = "file_download", arn_path = "v1/files/*/download" }
     list_memory   = { function = "memory", method = "GET", path = "memory", arn_path = "v1/memory" }
     forget_all    = { function = "memory", method = "DELETE", path = "memory", arn_path = "v1/memory" }
     forget_one    = { function = "memory", method = "DELETE", path = "memory_item", arn_path = "v1/memory/*" }
@@ -78,6 +88,8 @@ locals {
     run_cancel    = aws_api_gateway_resource.run_cancel.id
     chats         = aws_api_gateway_resource.chats.id
     chat_messages = aws_api_gateway_resource.chat_messages.id
+    files         = aws_api_gateway_resource.files.id
+    file_download = aws_api_gateway_resource.file_download.id
     memory        = aws_api_gateway_resource.memory.id
     memory_item   = aws_api_gateway_resource.memory_item.id
     model_key     = aws_api_gateway_resource.model_key.id
@@ -147,6 +159,7 @@ resource "aws_lambda_function" "api" {
       TABLE_NAME     = aws_dynamodb_table.main.name
       KMS_KEY_ID     = aws_kms_key.secrets.key_id
       AGENT_FUNCTION = aws_lambda_function.agent_run.function_name # 代码里再加 live 别名 / the code adds the live alias
+      FILES_BUCKET   = aws_s3_bucket.files.id
     }
   }
 
@@ -203,6 +216,27 @@ resource "aws_api_gateway_resource" "chat_messages" {
   rest_api_id = aws_api_gateway_rest_api.api.id
   parent_id   = aws_api_gateway_resource.chat.id
   path_part   = "messages"
+}
+
+# /v1/files
+resource "aws_api_gateway_resource" "files" {
+  rest_api_id = aws_api_gateway_rest_api.api.id
+  parent_id   = aws_api_gateway_resource.v1.id
+  path_part   = "files"
+}
+
+# /v1/files/{file_id}
+resource "aws_api_gateway_resource" "file" {
+  rest_api_id = aws_api_gateway_rest_api.api.id
+  parent_id   = aws_api_gateway_resource.files.id
+  path_part   = "{file_id}"
+}
+
+# /v1/files/{file_id}/download
+resource "aws_api_gateway_resource" "file_download" {
+  rest_api_id = aws_api_gateway_rest_api.api.id
+  parent_id   = aws_api_gateway_resource.file.id
+  path_part   = "download"
 }
 
 # /v1/memory

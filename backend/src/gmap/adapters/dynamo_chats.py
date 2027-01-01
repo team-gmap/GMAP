@@ -9,6 +9,7 @@ The owner is part of the partition key, so a lookup can only ever find the owner
          a summary                       SUM#<chat_id>#<covers up to seq>
          a run                           RUN#<run_id>
          a note about the user           MEM#<memory_id>          (shared by all the owner's chats)
+         a file the agent made           FILE#<file_id>           (see stored_files.py)
 
 Model keys live in the same table, under pk = USER#<sub> (see secrets.py).
 

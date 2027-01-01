@@ -230,3 +230,77 @@ def test_history_marks_what_was_summarised_for_the_model(fake):
         "[2] assistant  (summarised for the model): older",
         "[3] user: new",
     ]
+
+
+FILE = {"file_id": "f-1", "name": "预算.xlsx", "size": 5120, "created_at": "2027-01-01T03:00:00Z"}
+
+
+def test_talking_lists_the_files_the_run_made(fake):
+    fake.routes = {
+        ("POST", "/v1/runs"): [(202, {"run_id": "r-1", "chat_id": "c-1", "seq": 1})],
+        ("GET", "/v1/runs/r-1"): [(200, {"status": "done", "reply_seq": 4})],
+        ("GET", "/v1/chats/c-1/messages?after=3&limit=1"): [
+            (200, {"messages": [{"seq": 4, "role": "assistant", "content": "Done."}]})
+        ],
+        ("GET", "/v1/files?run_id=r-1"): [(200, {"files": [FILE]})],
+    }
+    lines: list[str] = []
+    answer, _ = chat_script.converse(
+        fake.api(), "c-1", "make a budget", lines.append, show_files=True
+    )
+    assert answer == "Done."
+    assert lines == ["(file f-1: 预算.xlsx, 5,120 bytes. To save it: download f-1)"]
+
+
+def test_files_are_listed_with_their_ids(fake):
+    fake.routes = {("GET", "/v1/files"): [(200, {"files": [FILE]})]}
+    lines: list[str] = []
+    assert chat_script.show_files(fake.api(), lines.append) == 0
+    assert lines == ["f-1  2027-01-01T03:00:00Z  预算.xlsx  (5,120 bytes)"]
+
+
+def link_for(fake) -> None:
+    fake.routes = {
+        ("GET", "/v1/files/f-1/download"): [(200, {"url": "https://s3.invalid/x", "expires_in": 5})]
+    }
+
+
+@pytest.mark.parametrize(
+    ("header", "saved_as"),
+    [
+        ("attachment; filename=\"file.xlsx\"; filename*=UTF-8''%E9%A2%84.xlsx", "预.xlsx"),
+        ("attachment; filename*=UTF-8''..%2F..%2Fevil.xlsx", "evil.xlsx"),
+        ("attachment; filename*=UTF-8''..", "f-1.xlsx"),
+        (None, "f-1.xlsx"),
+    ],
+)
+def test_a_download_is_saved_under_its_own_name_inside_the_folder(fake, tmp_path, header, saved_as):
+    link_for(fake)
+    folder = tmp_path / "here"
+    folder.mkdir()
+    lines: list[str] = []
+    code = chat_script.download(
+        fake.api(), "f-1", folder, lines.append, fetch=lambda url: (b"xlsx", header)
+    )
+    assert code == 0
+    assert (folder / saved_as).read_bytes() == b"xlsx"
+    assert list(tmp_path.rglob("*.xlsx")) == [folder / saved_as]
+
+
+def test_a_download_does_not_write_over_a_file_that_is_there(fake, tmp_path):
+    link_for(fake)
+    (tmp_path / "f-1.xlsx").write_bytes(b"mine")
+    lines: list[str] = []
+    code = chat_script.download(
+        fake.api(), "f-1", tmp_path, lines.append, fetch=lambda url: (b"new", None)
+    )
+    assert code == 1
+    assert (tmp_path / "f-1.xlsx").read_bytes() == b"mine"
+    assert "already" in lines[0]
+
+
+def test_a_download_of_a_file_that_is_not_there_says_so(fake, tmp_path):
+    fake.routes = {("GET", "/v1/files/f-9/download"): [(404, {"code": "NOT_FOUND"})]}
+    lines: list[str] = []
+    assert chat_script.download(fake.api(), "f-9", tmp_path, lines.append) == 1
+    assert "NOT_FOUND" in lines[0]

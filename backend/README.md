@@ -4,13 +4,14 @@ English | [中文](README-zh.md)
 
 A user chats with the agent. Each message opens a **run**; the agent works in the background and writes its answer into the chat. The overall design is in the [architecture document](../architecture/personal-agent-architecture-zh.md) (in Chinese).
 
-> **Status**: deployed to a test environment on AWS and tested there with real DeepSeek calls: chats, follow-up questions, tool calls, interrupt and cancel. There are 478 offline tests, with DynamoDB and KMS simulated by moto. Not tested live yet: auto compaction, very long answers, and wrapping up at the limit on turns or time. There are no outside users, and the code here can be newer than what is deployed. This phase is the agent run: chats, history, auto compaction, user memory, interrupt, and tool calls (the first tool looks up the time; see "[How the tool loop runs](#how-the-tool-loop-runs)").
+> **Status**: deployed to a test environment on AWS and tested there with real DeepSeek calls: chats, follow-up questions, tool calls, interrupt and cancel. There are several hundred offline tests, with DynamoDB, S3 and KMS simulated by moto. Not tested live yet: auto compaction, very long answers, and wrapping up at the limit on turns or time. There are no outside users, and the code here can be newer than what is deployed. This phase is the agent run: chats, history, auto compaction, user memory, interrupt, and tool calls (looking up the time, and Excel files; see "[How the tool loop runs](#how-the-tool-loop-runs)"). The Excel tools are not yet deployed or tried with a real model.
 
 ## What the agent does
 
 - **Chats keep every message.** The model sees a summary of old messages plus the newest ones. When a chat reaches 600k tokens, the agent summarises the older part (`compact` step). The stored history is never cut.
 - **It learns the user's habits.** After an answer, a separate `learn` step reads recent messages and keeps short notes about the user (habits, preferences, facts). Notes are injected into later prompts as data, never as instructions. The user can list and delete them. Secret-looking text is never stored.
 - **It can be interrupted.** A new message sent while a run is still working (from any device) takes over the chat in one conditional DynamoDB write. The old run is marked `interrupted`, and within seconds it closes its connection to the model and stops; the new run sees all earlier messages, including the unanswered one. `cancel` stops a run without sending anything new.
+- **It makes Excel files.** It can create a file, list the user's files, read one and change one; the user downloads it with a link that works for five minutes. A change never touches the old file: it saves a new one, so nothing needs approval. Formulas are limited to simple ones inside the file (`SUM`, `IF` and the like), and are calculated by Excel, not by us. There is no upload and no delete yet.
 - **Every step is durable.** Each model call, compaction and write is a Lambda Durable Functions step. After a crash or a timeout, finished steps are not done again. A crash while waiting for the model is the exception: the model is not asked again (that would be paid for twice), the run is marked failed, and the user sends the message again. What was found so far is still there.
 
 ## What happens to a request
@@ -55,6 +56,8 @@ All routes need the Cognito ID token. The user is always the token's `sub`; noth
 | `DELETE /v1/memory/{memory_id}` | Forget one note |
 | `DELETE /v1/memory` | Forget everything |
 | `PUT /v1/settings/model-key` | Save the user's DeepSeek key (encrypted with KMS; never returned) |
+| `GET /v1/files?run_id=` | The user's newest 50 Excel files, or those one run made: `{files: [{file_id, name, size, created_at, edited_from?}]}` |
+| `GET /v1/files/{file_id}/download` | `200 {url, expires_in: 300}`: a link that downloads the file without a token. Treat it like the file itself |
 
 Sending to a chat that is still answering gives `409 CHAT_BUSY` unless `interrupt` is `true`.
 
@@ -93,6 +96,9 @@ agent          reads the run record and the chat by ID → calls the model → w
 | `MSG#<chat>#<10-digit seq>#<2 digits>` | What one of that reply's tool calls returned; takes no `seq` of its own | content, `call_id`, `is_error` |
 | `RUN#<run_id>` | A run | `status`, `user_seq`, `reply_seq`, `error`, `interrupted_by` |
 | `MEM#<memory_id>` | A note about the user | `text`, `kind`; id is a hash of the normalised text |
+| `FILE#<file_id>` | A file the agent made | `name`, `size`, `created_at`, `edited_from`; the id is `f-<the run>-<seq of the reply>-<which call>` |
+
+The files themselves are in a private S3 bucket at `users/<sub>/spaces/<space>/files/<file_id>.xlsx`; the file's name is only in the record.
 
 The key item is at pk `USER#<sub>`, sk `KEY#deepseek`: KMS ciphertext, with the owner in the encryption context. It is decrypted only inside the step that calls the model.
 
@@ -150,7 +156,7 @@ References: [How Claude Code works](https://code.claude.com/docs/en/how-claude-c
 
 ### How the tool loop runs
 
-The code is in `domain/command_handlers/loop.py` and `tools.py`. Which tools there are is decided by the `Toolbox` in `agent_run.py`; for now only `get_current_time`.
+The code is in `domain/command_handlers/loop.py` and `tools.py`. Which tools there are is decided by the `Toolbox` in `agent_run.py`: `get_current_time`, and `create_excel`, `list_files`, `read_excel` and `edit_excel` (in `excel_tools.py`).
 
 ```
 model-0       the model wants two tools → its reply is saved first
@@ -294,6 +300,8 @@ Suggested order:
 2. WebSocket: push output to the client while it is generated.
 3. Approvals.
 
+Files also still need uploads, deleting, and a limit on how much one user may store. Deleting should come before real users.
+
 Quota checks (runs per user per day, concurrent runs) are not planned for now and will be considered when they are needed. Until then the API rate limit and admin-only account creation stand in for them.
 
 ## Rules for the agent code
@@ -375,19 +383,22 @@ Read the `plan` before you `apply`, especially anything marked `destroy` or `mus
   - the sign-in and case-sensitivity settings in `cognito-users.tf`: every account is lost
   - `durable_config` in `lambda-agent-run.tf`: the function's old versions and execution history are lost
 - **API Gateway changes take a moment to go live**. Wait about half a minute before testing.
+- **The files bucket is protected from `destroy`** (`s3-files.tf`). Whoever first applies it needs permission to create S3 buckets.
 - **There is only one environment, `dev`**, and every resource name starts with `gmap-dev`. `prod` will be added shortly before launch.
 - **Rename Terraform resources with a `moved` block**, not `terraform state mv`, so the rename shows up in the `plan`.
 - **This repository is public**: never commit keys, passwords, `*.tfvars`, Terraform state or the AWS account ID.
 
 ## Testing the deployed API
 
-From `backend/`, with your AWS profile set. `scripts/chat.py` signs in two made-up test users, talks to the API as an app would and keeps nothing on disk:
+From `backend/`, with your AWS profile set. `scripts/chat.py` signs in two made-up test users, talks to the API as an app would and keeps nothing on disk but a file you download:
 
 ```
 uv run python scripts/chat.py save-key     # type your DeepSeek key here; it is never shown or logged
 uv run python scripts/chat.py talk         # chat from the terminal
 uv run python scripts/chat.py check        # send, interrupt, memory, another user's data stays hidden
 uv run python scripts/chat.py memory       # what the agent has learned about the test user
+uv run python scripts/chat.py files        # the Excel files it made for the test user
+uv run python scripts/chat.py download ID  # save one of them in the current folder
 ```
 
 Never paste the DeepSeek key into a chat, an issue or a file.

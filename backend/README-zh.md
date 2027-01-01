@@ -4,13 +4,14 @@
 
 用户和 agent 聊天。每发一条消息就开一个 **run**，agent 在后台工作，把回答写进对话。整体设计见[架构设计](../architecture/personal-agent-architecture-zh.md)。
 
-> **现状**：已部署到 AWS 的测试环境，并用真实的 DeepSeek 测过对话、追问、工具调用、打断和取消。另有 478 个离线测试，DynamoDB 和 KMS 用 moto 模拟。还没在线上测过：自动压缩、很长的回答，以及到了轮次或时间上限时的收尾。还没有给外部用户用，这里的代码可能比已部署的版本新。这一阶段做的是 agent 运行：对话、历史、自动压缩、用户记忆、打断、工具调用（第一个工具是查时间，见“[工具循环怎么跑](#工具循环怎么跑)”）。
+> **现状**：已部署到 AWS 的测试环境，并用真实的 DeepSeek 测过对话、追问、工具调用、打断和取消。另有几百个离线测试，DynamoDB、S3 和 KMS 用 moto 模拟。还没在线上测过：自动压缩、很长的回答，以及到了轮次或时间上限时的收尾。还没有给外部用户用，这里的代码可能比已部署的版本新。这一阶段做的是 agent 运行：对话、历史、自动压缩、用户记忆、打断、工具调用（查时间和 Excel 文件，见“[工具循环怎么跑](#工具循环怎么跑)”）。Excel 工具还没部署，也还没用真实模型试过。
 
 ## agent 能做什么
 
 - **对话保留每一条消息。** 模型看到的是旧消息的摘要加最新的消息。对话达到 60 万 token 时，agent 把较早的部分做成摘要（`compact` step）。存下来的历史不会被删减。
 - **学习用户的习惯。** 回答之后，单独的 `learn` step 读最近的消息，记下关于用户的简短笔记（习惯、偏好、事实）。笔记在之后的提示里作为数据放进去，不当作指令。用户可以查看和删除笔记。看起来像密钥的内容不会被存。
 - **可以被打断。** run 还在工作时，用户（从任何设备）发来的新消息，会用一次 DynamoDB 条件写入接管这个对话。旧 run 被标为 `interrupted`，几秒内断开和模型的连接、停下；新 run 能看到之前所有的消息，包括没来得及回答的那条。`cancel` 只停止 run，不发新消息。
+- **能做 Excel 文件。** 可以新建、列出、读取和修改文件；用户用一个 5 分钟内有效的链接下载。修改不会动旧文件，而是另存一个新的，所以不需要审批。公式只允许文件内部的简单公式（`SUM`、`IF` 等），由 Excel 计算，我们不算。现在还不能上传，也不能删除。
 - **每一步都是 durable 的。** 每次调模型、压缩、写入都是 Lambda Durable Functions 的一个 step。崩溃或超时后，做完的步骤不会重做。正在等模型回答时崩溃是例外：不会重新问（免得付两次钱），run 标成失败，用户重发即可，之前查到的结果都还在。
 
 ## 一次请求怎么走
@@ -54,6 +55,8 @@ agent 没能自己收尾（执行失败、超时或被停止）
 | `DELETE /v1/memory/{memory_id}` | 忘掉一条笔记 |
 | `DELETE /v1/memory` | 忘掉全部 |
 | `PUT /v1/settings/model-key` | 保存用户的 DeepSeek key（用 KMS 加密，永不返回） |
+| `GET /v1/files?run_id=` | 用户最新的 50 个 Excel 文件，或某个 run 做的文件：`{files: [{file_id, name, size, created_at, edited_from?}]}` |
+| `GET /v1/files/{file_id}/download` | `200 {url, expires_in: 300}`：不用 token 就能下载这个文件的链接，要当成文件本身一样保管 |
 
 往还在回答的对话发消息会得到 `409 CHAT_BUSY`，除非 `interrupt` 为 `true`。
 
@@ -92,6 +95,7 @@ agent         用 ID 读 run 记录和对话 → 调模型 → 把回复写进�
 | `MSG#<chat>#<10 位 seq>#<2 位序号>` | 那条回复里某个工具调用的结果，不占 `seq` | 内容、`call_id`、`is_error` |
 | `RUN#<run_id>` | 一个 run | `status`、`user_seq`、`reply_seq`、`error`、`interrupted_by` |
 | `MEM#<memory_id>` | 一条关于用户的笔记 | `text`、`kind`；id 是规范化文本的哈希 |
+| `FILE#<file_id>` | agent 做的一个文件 | `name`、`size`、`created_at`、`edited_from`；id 是 `f-<run>-<回复的 seq>-<第几个调用>` |
 
 密钥记录在 pk `USER#<sub>`、sk `KEY#deepseek`：KMS 密文，加密上下文里带着所有者。只在调用模型的那个 step 里解密。
 
@@ -149,7 +153,7 @@ Claude Code 也是这个循环，区别是在哪里跑：
 
 ### 工具循环怎么跑
 
-代码在 `domain/command_handlers/loop.py` 和 `tools.py`，能用哪些工具在 `agent_run.py` 的 `Toolbox` 里定。现在只有 `get_current_time`。
+代码在 `domain/command_handlers/loop.py` 和 `tools.py`，能用哪些工具在 `agent_run.py` 的 `Toolbox` 里定：`get_current_time`，以及 `create_excel`、`list_files`、`read_excel`、`edit_excel`（在 `excel_tools.py`）。
 
 ```
 model-0       模型要用两个工具 → 先存下这条回复
@@ -293,6 +297,8 @@ DeepSeek 对思考内容的要求见上面的“工具循环怎么跑”。其�
 2. WebSocket：边生成边推送给客户端。
 3. 审批。
 
+文件还缺上传、删除，以及每个用户能存多少的上限。删除应该在有真实用户之前做好。
+
 额度检查（每个用户每天几次、同时几个）现在不做，以后有需要再考虑。现在靠 API 限流，以及只有管理员能建账号。
 
 ## 写 agent 代码的规则
@@ -374,19 +380,22 @@ terraform apply
   - `cognito-users.tf` 里的登录方式和大小写设置，所有账号都会没了；
   - `lambda-agent-run.tf` 里的 `durable_config`，函数的旧版本和执行记录会没了。
 - **API Gateway 的改动要过一会儿才生效**，部署后隔半分钟再测。
+- **放文件的 bucket 不会被 `destroy` 掉**（`s3-files.tf`）。第一次 `apply` 它的人要有创建 S3 bucket 的权限。
 - **现在只有一套 `dev` 环境**，资源名都以 `gmap-dev` 开头。快正式上线时再加 `prod`。
 - **给 Terraform 资源改名用 `moved` 块**，不用 `terraform state mv`，这样在 `plan` 里就能看到。
 - **这是公开仓库**：key、密码、`*.tfvars`、Terraform state、AWS 账号 ID 都不要提交。
 
 ## 测试线上的 API
 
-在 `backend/` 下，先设好 AWS profile。`scripts/chat.py` 会登录两个虚构的测试用户，像 app 一样调用 API，不在磁盘上留任何东西：
+在 `backend/` 下，先设好 AWS profile。`scripts/chat.py` 会登录两个虚构的测试用户，像 app 一样调用 API，除了你下载的文件，不在磁盘上留任何东西：
 
 ```
 uv run python scripts/chat.py save-key     # 在这里输入你的 DeepSeek key；不会显示，也不会写日志
 uv run python scripts/chat.py talk         # 在终端里聊天
 uv run python scripts/chat.py check        # 发送、打断、记忆，以及看不到别人的数据
 uv run python scripts/chat.py memory       # agent 记住了测试用户的哪些事
+uv run python scripts/chat.py files        # 它给测试用户做的 Excel 文件
+uv run python scripts/chat.py download ID  # 把其中一个存到当前目录
 ```
 
 DeepSeek key 不要贴进聊天、issue 或文件。

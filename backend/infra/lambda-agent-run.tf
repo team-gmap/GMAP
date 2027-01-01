@@ -52,6 +52,14 @@ data "aws_iam_policy_document" "agent_run" {
     resources = [aws_dynamodb_table.main.arn]
   }
 
+  # agent 生成的文件：写新的，读旧的。只限 users/ 下面。
+  # The files the agent makes: write new ones, read earlier ones. Under users/ only.
+  statement {
+    sid       = "FilesOfUsers"
+    actions   = ["s3:PutObject", "s3:GetObject"]
+    resources = ["${aws_s3_bucket.files.arn}/users/*"]
+  }
+
   statement {
     sid       = "DecryptModelKeys"
     actions   = ["kms:Decrypt"]
@@ -118,6 +126,7 @@ resource "aws_lambda_function" "agent_run" {
   environment {
     variables = {
       TABLE_NAME         = aws_dynamodb_table.main.name
+      FILES_BUCKET       = aws_s3_bucket.files.id
       KMS_KEY_ID         = aws_kms_key.secrets.key_id
       DEEPSEEK_MODEL     = var.deepseek_model
       COMPACT_AT_TOKENS  = tostring(var.compact_at_tokens)
