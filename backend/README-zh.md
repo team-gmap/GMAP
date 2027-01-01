@@ -380,6 +380,7 @@ terraform apply
   - `cognito-users.tf` 里的登录方式和大小写设置，所有账号都会没了；
   - `lambda-agent-run.tf` 里的 `durable_config`，函数的旧版本和执行记录会没了。
 - **API Gateway 的改动要过一会儿才生效**，部署后隔半分钟再测。
+- **网页的 S3 和 CloudFront 也在这里建**（`s3-web.tf`、`cloudfront-web.tf`），但 `apply` 不会上传网页，要另外运行脚本，见[前端 README](../frontend/README-zh.md) 的「部署」。
 - **放文件的 bucket 不会被 `destroy` 掉**（`s3-files.tf`）。第一次 `apply` 它的人要有创建 S3 bucket 的权限。
 - **现在只有一套 `dev` 环境**，资源名都以 `gmap-dev` 开头。快正式上线时再加 `prod`。
 - **给 Terraform 资源改名用 `moved` 块**，不用 `terraform state mv`，这样在 `plan` 里就能看到。

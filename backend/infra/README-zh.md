@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-GMAP 后端在 AWS 上的全部资源都在这个目录里。怎么打包和部署见 [backend/README-zh.md](../README-zh.md) 的「部署」。这里只写命名规则，加或改资源之前先看一遍。
+GMAP 在 AWS 上的全部资源都在这个目录里：后端，以及放网页的 S3 和 CloudFront。怎么打包和部署见 [backend/README-zh.md](../README-zh.md) 的「部署」。这里只写命名规则，加或改资源之前先看一遍。
 
 标了「官方」的来自 HashiCorp 的 [Terraform Style Guide](https://developer.hashicorp.com/terraform/language/style)，其他是我们自己定的。
 

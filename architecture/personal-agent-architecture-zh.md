@@ -240,7 +240,8 @@ def lambda_handler(event, context: DurableContext):
 
 | 组件 | 选择 | 说明 |
 |---|---|---|
-| 网页前端 | Next.js（TypeScript） | 代码都在浏览器里运行，只调用下面的 API；见[前端 README](../frontend/README-zh.md)。现在只在本地运行，部署方式没定（第 11 节） |
+| 网页前端 | Next.js（TypeScript），导出成静态文件 | 代码都在浏览器里运行，只调用下面的 API；见[前端 README](../frontend/README-zh.md) |
+| 网页的入口 | CloudFront + 私有的 S3 桶 | 浏览器打开网页和调用 API 用同一个网址，所以不用配 CORS：`/v1/*` 转给 API Gateway，不缓存；其他的从 S3 读网页文件。桶只允许这个 CloudFront 读 |
 | 用户登录 | Cognito user pool | 和 FIT3184 A2 一样；登录页自己写，不用 Cognito 托管的 |
 | 普通请求 | API Gateway REST API + Cognito 授权 | 公开产品需要的 WAF、按用户限流、API key 是 REST API 独有的 |
 | 流式回复、进度 | API Gateway WebSocket API | agent 在后台异步运行，用 boto3 的 `apigatewaymanagementapi` 把内容推给客户端。还没做，现在网页每 2 秒查一次 run 的状态，结束后再读回答 |
@@ -248,7 +249,7 @@ def lambda_handler(event, context: DurableContext):
 | agent 失败后的收尾 | SQS 死信队列 + 小 Lambda | 执行失败、超时或被停止时，标记 run 的结果并放开对话；收尾失败 5 次转到第二个队列 |
 | 定时任务 | EventBridge Scheduler | 支持 cron、固定频率、一次性；带重试和死信队列 |
 | 推送通知 | SNS 移动推送（APNs / FCM） | A2 用的是 SNS 发邮件，这里换成移动推送。只适用于原生 App；先做的是网页，网页要走 Web Push（第 11 节） |
-| 数据 | DynamoDB（按需计费）+ S3 | |
+| 数据 | DynamoDB（按需计费）+ S3 | 用户的文件和网页文件分开放在两个桶里 |
 | 密钥 | KMS 加密后存储 | 用户的 LLM key 和各服务的 OAuth token |
 | 基础设施即代码 | Terraform | 沿用 A2 的做法 |
 | 可观测性 | CloudWatch 日志 + 每次执行的 token 和成本记录 | 从第一天就要有 |
@@ -422,7 +423,8 @@ def get_client(user):
 
    已经做好：
    - 登录和退出（自己写的登录页，token 由 Amplify 自动续期），保存模型 key；
-   - 对话：新建、列表、历史消息、停止、回答途中发新消息打断；手机大小的屏幕也能用。
+   - 对话：新建、列表、历史消息、停止、回答途中发新消息打断；手机大小的屏幕也能用；
+   - 部署：S3 + CloudFront（2027-01-02 定），已部署到测试环境，见第 5 节。
 
    还没做：
    - 维护 WebSocket 连接，断线重连后补拉漏掉的消息；
@@ -432,7 +434,7 @@ def get_client(user):
    - 下载生成的文件（S3 预签名链接）：服务端接口已经写好，网页上还没有。
 
    还没定：
-   - 部署方式。现在 `/v1` 靠 `next dev` 转发到 API Gateway，上线后要另外解决；
+   - 用什么域名。现在用 CloudFront 自带的 `cloudfront.net` 网址；
    - 开放注册时，注册、邮箱验证、找回密码的页面自己写，还是改用 Cognito 托管的页面；
    - 以后要不要做原生 App。
 2. **定价与成本**：LLM 走用户的 key，但 Lambda、DynamoDB、推送等基础设施费用谁出？免费额度怎么设？

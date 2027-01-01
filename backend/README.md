@@ -383,6 +383,7 @@ Read the `plan` before you `apply`, especially anything marked `destroy` or `mus
   - the sign-in and case-sensitivity settings in `cognito-users.tf`: every account is lost
   - `durable_config` in `lambda-agent-run.tf`: the function's old versions and execution history are lost
 - **API Gateway changes take a moment to go live**. Wait about half a minute before testing.
+- **The S3 bucket and CloudFront for the web page are created here too** (`s3-web.tf`, `cloudfront-web.tf`), but `apply` does not upload the page. A separate script does; see [Deploying in the frontend README](../frontend/README.md#deploying).
 - **The files bucket is protected from `destroy`** (`s3-files.tf`). Whoever first applies it needs permission to create S3 buckets.
 - **There is only one environment, `dev`**, and every resource name starts with `gmap-dev`. `prod` will be added shortly before launch.
 - **Rename Terraform resources with a `moved` block**, not `terraform state mv`, so the rename shows up in the `plan`.

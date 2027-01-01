@@ -2,7 +2,7 @@
 
 [中文](README-zh.md)
 
-Every AWS resource of the GMAP backend is defined in this directory. For packaging and deploying, see "Deploying" in [backend/README.md](../README.md). This file only covers naming; read it before adding or changing a resource.
+Every AWS resource of GMAP is defined in this directory: the backend, and the S3 bucket and CloudFront for the web page. For packaging and deploying, see "Deploying" in [backend/README.md](../README.md). This file only covers naming; read it before adding or changing a resource.
 
 Rules marked "official" come from HashiCorp's [Terraform Style Guide](https://developer.hashicorp.com/terraform/language/style). The rest are our own.
 
