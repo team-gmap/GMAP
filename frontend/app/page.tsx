@@ -37,7 +37,7 @@ export default function HomePage() {
       setPage({ status: "loadingChats" });
 
       try {
-        const data = await callApi<ChatList>("GET", "/v1/chats");
+        const data = await callApi<ChatList>("GET", "/v1/chats?limit=100");
         setPage({ status: "ready", chats: data.chats });
       } catch (error) {
         setPage({ status: "error", message: (error as Error).message });
@@ -52,19 +52,22 @@ export default function HomePage() {
   }
 
   if (page.status === "checkingSignIn") {
-    return <p className="p-8">Loading...</p>;
+    return <p className="p-4">Loading...</p>;
   }
 
   return (
-    <main className="p-8">
+    <main className="flex flex-col items-start gap-2 p-4">
       <h1>GMAP</h1>
-      <p>You are signed in.</p>
+      <Link href="/chat" className="border p-3">New chat</Link>
       {page.status === "loadingChats" && <p>Loading chats...</p>}
-      {page.status === "ready" && <p>Loaded {page.chats.length} chats.</p>}
+      {page.status === "ready" && page.chats.map((chat) => (
+        <Link key={chat.chat_id} href={`/chat?id=${chat.chat_id}`} className="w-full truncate border p-3">
+          {chat.title}
+        </Link>
+      ))}
       {page.status === "error" && <p className="text-red-600">{page.message}</p>}
-      <p><Link href="/chat" className="underline">Chat</Link></p>
-      <p><Link href="/settings" className="underline">Settings</Link></p>
-      <button onClick={handleSignOut} className="border p-2">Sign out</button>
+      <Link href="/settings" className="py-2 underline">Settings</Link>
+      <button onClick={handleSignOut} className="border p-3">Sign out</button>
     </main>
   );
 }
