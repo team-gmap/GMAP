@@ -45,3 +45,18 @@ output "user_pool_id" {
   description = "user pool ID / User pool ID."
   value       = aws_cognito_user_pool.users.id
 }
+
+output "web_bucket" {
+  description = "放网页文件的 bucket，部署时把 frontend/out 传到这里 / Bucket for the web page; frontend/out is uploaded here."
+  value       = aws_s3_bucket.web.id
+}
+
+output "web_distribution_id" {
+  description = "CloudFront distribution ID，部署后清缓存要用 / CloudFront distribution ID, needed to clear its cache after an upload."
+  value       = aws_cloudfront_distribution.web.id
+}
+
+output "web_url" {
+  description = "网页的地址 / Address of the web page."
+  value       = "https://${aws_cloudfront_distribution.web.domain_name}"
+}

@@ -5,8 +5,6 @@
 # link the files function gives; the agent reads and writes, the files function only reads. No expiry rule:
 # files stay, as chats do.
 
-data "aws_caller_identity" "current" {}
-
 # bucket 名全球唯一，所以带上账号 ID。
 # Bucket names are global, so the account id is part of it.
 resource "aws_s3_bucket" "files" {
