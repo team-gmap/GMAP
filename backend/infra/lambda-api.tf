@@ -151,8 +151,8 @@ resource "aws_lambda_function" "api" {
   handler          = each.value.handler
   filename         = local.lambda_package
   source_code_hash = filebase64sha256(local.lambda_package)
-  memory_size      = 256
-  timeout          = 15 # API Gateway 最多等 29 秒 / API Gateway gives up after 29 seconds
+  memory_size      = 1024 # CPU 按内存分，256 MB 时冷启动要 7 秒 / CPU follows memory; at 256 MB a cold start took 7 seconds
+  timeout          = 15   # API Gateway 最多等 29 秒 / API Gateway gives up after 29 seconds
 
   environment {
     variables = {
