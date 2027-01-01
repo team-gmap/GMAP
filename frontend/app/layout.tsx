@@ -12,7 +12,8 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
     <html lang="en">
       <body>
         <ConfigureAmplify />
-        {children}
+        {/* Centred here and not on <body>: browser extensions change the margins of <body>. */}
+        <div className="mx-auto max-w-xl">{children}</div>
       </body>
     </html>
   );

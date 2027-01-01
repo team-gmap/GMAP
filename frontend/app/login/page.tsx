@@ -26,12 +26,12 @@ export default function LoginPage() {
   }
 
   return (
-    <main className="p-8">
+    <main className="p-4">
       <h1>Sign in</h1>
-      <form action={handleSignIn} className="flex max-w-xs flex-col gap-2">
-        <input name="email" type="email" placeholder="Email" required className="border p-2" />
-        <input name="password" type="password" placeholder="Password" required className="border p-2" />
-        <button className="border p-2">Sign in</button>
+      <form action={handleSignIn} className="flex flex-col gap-2">
+        <input name="email" type="email" placeholder="Email" required className="border p-3" />
+        <input name="password" type="password" placeholder="Password" required className="border p-3" />
+        <button className="border p-3">Sign in</button>
       </form>
       <p>{message}</p>
     </main>

@@ -27,18 +27,18 @@ export default function SettingsPage() {
   const [result, formAction, isSaving] = useActionState(saveKey, { status: "none" });
 
   return (
-    <main className="p-8">
+    <main className="p-4">
       <h1>Settings</h1>
-      <form action={formAction} className="flex max-w-xs flex-col gap-2">
+      <form action={formAction} className="flex flex-col gap-2">
         <input
           name="key"
           type="password"
           placeholder="DeepSeek API key"
           autoComplete="off"
           required
-          className="border p-2"
+          className="border p-3"
         />
-        <button disabled={isSaving} className="border p-2">{isSaving ? "Saving..." : "Save"}</button>
+        <button disabled={isSaving} className="border p-3">{isSaving ? "Saving..." : "Save"}</button>
       </form>
       {result.status === "saved" && <p>Saved.</p>}
       {result.status === "error" && <p className="text-red-600">{result.message}</p>}
